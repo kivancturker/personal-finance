@@ -1,0 +1,12 @@
+{
+  "name": "budget-os",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Offline-First Personal Budget, Wealth & Side-Business OS",
+  "scripts": {
+    "dev": "pnpm --filter @budget-os/pwa dev",
+    "build": "pnpm --filter @budget-os/shared build && pnpm --filter @budget-os/pwa build && pnpm --filter @budget-os/mcp-worker build",
+    "test": "pnpm --filter @budget-os/pwa test && pnpm --filter @budget-os/mcp-worker test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

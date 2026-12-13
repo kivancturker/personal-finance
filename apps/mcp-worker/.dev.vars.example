@@ -1,0 +1,6 @@
+# Copy this file to `.dev.vars` (gitignored) and fill in your real values.
+# Used by BOTH local stdio MCP (`node dist/stdio.mjs`) and `npx wrangler dev`.
+
+APPS_SCRIPT_URL=https://script.google.com/macros/s/REPLACE_WITH_YOUR_DEPLOYMENT_ID/exec
+APPS_SCRIPT_SECRET=REPLACE_WITH_YOUR_API_SECRET
+MCP_AUTH_TOKEN=REPLACE_WITH_ANY_RANDOM_TOKEN_FOR_HTTP_MODE

@@ -1,0 +1,11 @@
+name = "budget-os-mcp"
+main = "src/index.ts"
+compatibility_date = "2025-03-01"
+
+[vars]
+# Non-secret defaults only. NEVER put secrets here!
+# Configure secrets with:
+#   wrangler secret put APPS_SCRIPT_URL
+#   wrangler secret put APPS_SCRIPT_SECRET
+#   wrangler secret put MCP_AUTH_TOKEN
+DEFAULT_TIMEZONE = "Europe/Istanbul"

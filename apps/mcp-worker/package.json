@@ -1,0 +1,23 @@
+{
+  "name": "@budget-os/mcp-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build": "tsc --noEmit && esbuild src/stdio.ts --bundle --platform=node --format=esm --outfile=dist/stdio.mjs",
+    "start:stdio": "node dist/stdio.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@budget-os/shared": "workspace:*",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}
