@@ -61,8 +61,32 @@ const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
   },
 };
 
+const VALID_TABS = new Set<NavTab>(Object.keys(TAB_META) as NavTab[]);
+
+function readTabFromHash(): NavTab {
+  if (typeof window === 'undefined') return 'home';
+  const raw = window.location.hash.replace(/^#\/?/, '') as NavTab;
+  return VALID_TABS.has(raw) ? raw : 'home';
+}
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => readTabFromHash());
+
+  const setActiveTab = useCallback((tab: NavTab) => {
+    setActiveTabState(tab);
+    if (typeof window !== 'undefined') {
+      const targetHash = `#${tab}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => setActiveTabState(readTabFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   const [whatIfCanceledIds, setWhatIfCanceledIds] = useState<Set<string>>(() => new Set());
   const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const [setupWipeDefault, setSetupWipeDefault] = useState(true);
