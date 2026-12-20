@@ -18,6 +18,7 @@ import {
   getInflationReminder,
   getLatestMarketRate,
   getPaydayCycle,
+  isAccountActive,
   toIsoDate,
 } from '../domain';
 
@@ -55,7 +56,6 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
     0
   );
   const lastSyncRow = useLiveQuery(() => db.meta.get('last_sync_at'), []);
-  const isDemoRow = useLiveQuery(() => db.meta.get('is_demo_data'), []);
 
   const config = useMemo(
     () => (configRows.length ? buildConfigFromRows(configRows) : DEFAULT_CONFIG),
@@ -69,6 +69,8 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
   );
 
   const latestRate = useMemo(() => getLatestMarketRate(marketRates), [marketRates]);
+
+  const activeAccounts = useMemo(() => accounts.filter(isAccountActive), [accounts]);
 
   const accountBalances = useMemo(
     () => calculateAccountBalances(accounts, income, expenses, business),
@@ -143,10 +145,21 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
     [accountBalances]
   );
 
-  // Stage 2 computed engines
+  const physicalCashBalance = useMemo(
+    () =>
+      accountBalances
+        .filter((b) => b.account.account_type === 'physical_cash' && isAccountActive(b.account))
+        .reduce((sum, b) => sum + b.calculatedBalance, 0),
+    [accountBalances]
+  );
+
   const portfolio = useMemo(
-    () => calculatePortfolioSummary(investments, latestRate, config.ziraat_spread_pct),
-    [investments, latestRate, config.ziraat_spread_pct]
+    () =>
+      calculatePortfolioSummary(investments, latestRate, config.ziraat_spread_pct, {
+        bankSpreads: config.bank_spreads,
+        bankMetalQuotes: config.bank_metal_quotes,
+      }),
+    [investments, latestRate, config.ziraat_spread_pct, config.bank_spreads, config.bank_metal_quotes]
   );
 
   const taksitSummary = useMemo(
@@ -219,7 +232,9 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
     cycle,
     config,
     latestRate,
+    marketRates,
     accounts,
+    activeAccounts,
     income,
     recurring,
     expenses,
@@ -232,6 +247,7 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
     inflationReminder,
     accountBalances,
     pluxeeAccountBalance,
+    physicalCashBalance,
     recurringBreakdown,
     safeToSpend,
     unnecessaryMetrics,
@@ -244,7 +260,6 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
     wishlistSummary,
     pendingSyncCount,
     lastSyncAt: lastSyncRow?.value ?? null,
-    isDemoData: isDemoRow?.value === 'true',
     isEmptyDatabase,
   };
 }

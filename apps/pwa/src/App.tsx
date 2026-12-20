@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Moon, Plus, Scissors, Sun } from 'lucide-react';
+import type { Expense } from '@budget-os/shared';
 import { BottomNav, type NavTab } from './components/BottomNav';
+import { EodCheckInModal } from './components/EodCheckInModal';
+import { ExpenseHistoryModal } from './components/ExpenseHistoryModal';
+import { GlobalPrivacyToggle } from './components/PrivacyMask';
+import { ReceiptDetailDrawer } from './components/ReceiptDetailDrawer';
 import { SetupWizard } from './components/SetupWizard';
 import { SidebarNav } from './components/SidebarNav';
 import { SyncBadge } from './components/SyncBadge';
 import { Toast, type ToastMessage } from './components/Toast';
-import { seedInitialDemoDataIfEmpty } from './db/seed';
-import { flushSyncQueue } from './db/sync';
+import { isSyncConfigured, loadSyncSettings } from './api/client';
+import { ensureConfigSeeded } from './db/seed';
+import { deleteExpense, flushSyncQueue, pullFromSheet } from './db/sync';
 import { getMealCardAccountNames } from './domain';
 import { useBudgetData } from './hooks/useBudgetData';
+import { usePrivacyMask } from './hooks/usePrivacyMask';
 import { useTheme } from './hooks/useTheme';
 import { AccountsPage } from './pages/AccountsPage';
 import { BusinessPage } from './pages/BusinessPage';
 import { HomePage } from './pages/HomePage';
-import { LogPage, undoLoggedExpense } from './pages/LogPage';
+import { LogPage, undoLoggedExpense, type LogPrefill } from './pages/LogPage';
 import { RecurringPage } from './pages/RecurringPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WealthPage } from './pages/WealthPage';
@@ -22,23 +29,23 @@ import { WishlistPage } from './pages/WishlistPage';
 const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
   home: {
     title: 'Daily Control Dashboard',
-    subtitle: 'Safe-to-Spend pacing, Pluxee efficiency & upcoming cashflow',
+    subtitle: 'Safe-to-Spend pacing, EOD check-in & upcoming cashflow',
   },
   log: {
-    title: 'Fast Log',
-    subtitle: '1-tap routine presets, habit triggers & card transfers',
+    title: 'Fast Log & EFT/FAST',
+    subtitle: 'Receipts, routine presets, EFT/FAST transfers & historical entries',
   },
   accounts: {
     title: 'Accounts & Income',
-    subtitle: 'Ziraat wallets, Pluxee meal card & 1-Tap Balance Sync',
+    subtitle: 'Multi-bank wallets, Cash on Me, card interest & discrepancy checks',
   },
   recurring: {
     title: 'Recurring & Subscriptions',
-    subtitle: 'Rent, fixed bills & What-If Cancel simulator',
+    subtitle: 'Rent, card-bound subscriptions & What-If Cancel simulator',
   },
   wealth: {
     title: 'Wealth, Taksit & Investments',
-    subtitle: '₺40k → ₺100k milestone, Ziraat spread P&L & card statement forecast',
+    subtitle: 'Net worth, per-bank metal rates, buy/sell graph & card statements',
   },
   business: {
     title: 'Side-Business P&L',
@@ -59,11 +66,16 @@ export function App() {
   const [whatIfCanceledIds, setWhatIfCanceledIds] = useState<Set<string>>(() => new Set());
   const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const [setupWipeDefault, setSetupWipeDefault] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [eodOpen, setEodOpen] = useState(false);
+  const [selectedReceipt, setSelectedReceipt] = useState<Expense | null>(null);
+  const [logPrefill, setLogPrefill] = useState<LogPrefill | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const { theme, toggleTheme } = useTheme();
+  const privacy = usePrivacyMask();
   const data = useBudgetData(whatIfCanceledIds);
 
   const showToast = useCallback(
@@ -103,8 +115,29 @@ export function App() {
     [showToast]
   );
 
+  const handlePullFromSheet = useCallback(async () => {
+    const settings = loadSyncSettings();
+    if (!isSyncConfigured(settings)) {
+      setActiveTab('settings');
+      showToast('Enter your Apps Script URL and API Secret in Settings first', 'info');
+      return;
+    }
+    setIsSyncing(true);
+    try {
+      await pullFromSheet();
+      showToast('Pulled latest snapshot from Google Sheet', 'success');
+    } catch (err) {
+      showToast(
+        `Pull failed: ${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [showToast]);
+
   useEffect(() => {
-    void seedInitialDemoDataIfEmpty().then(() => {
+    void ensureConfigSeeded().then(() => {
       if (navigator.onLine) {
         void runSync(true);
       }
@@ -144,6 +177,16 @@ export function App() {
     [showToast, runSync]
   );
 
+  const handleLogMissingExpense = useCallback((accountName: string, amount: number) => {
+    setLogPrefill({
+      amount: Math.round(amount * 100) / 100,
+      paymentMethod: accountName,
+      note: 'Unaccounted expense from balance check',
+      key: Date.now(),
+    });
+    setActiveTab('log');
+  }, []);
+
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
       {/* Desktop Left Sidebar */}
@@ -178,7 +221,8 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <GlobalPrivacyToggle privacy={privacy} compact />
             <SyncBadge
               isOnline={data.isOnline}
               isSyncing={isSyncing}
@@ -231,16 +275,19 @@ export function App() {
               </p>
             </div>
 
-            {activeTab !== 'log' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('log')}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 shadow-sm shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-95"
-              >
-                <Plus className="h-4 w-4 stroke-[2.5]" />
-                Quick Log Expense
-              </button>
-            )}
+            <div className="flex items-center gap-2.5">
+              <GlobalPrivacyToggle privacy={privacy} />
+              {activeTab !== 'log' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('log')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 shadow-sm shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-95"
+                >
+                  <Plus className="h-4 w-4 stroke-[2.5]" />
+                  Quick Log Expense
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -251,13 +298,15 @@ export function App() {
               safeToSpend={data.safeToSpend}
               unnecessaryMetrics={data.unnecessaryMetrics}
               pluxeeBalance={data.pluxeeAccountBalance}
+              physicalCashBalance={data.physicalCashBalance}
               cashflowEvents={data.cashflowEvents}
               expenses={data.expenses}
               mealCardNames={mealCardNames}
               inflationReminder={data.inflationReminder}
-              isDemoData={data.isDemoData}
               isEmptyDatabase={data.isEmptyDatabase}
+              privacy={privacy}
               onOpenSetupWizard={openSetupWizard}
+              onPullFromSheet={() => void handlePullFromSheet()}
               onOpenInflationLedger={() => {
                 setActiveTab('wealth');
                 window.setTimeout(() => {
@@ -266,6 +315,9 @@ export function App() {
                     ?.scrollIntoView({ behavior: 'smooth' });
                 }, 80);
               }}
+              onOpenHistory={() => setHistoryOpen(true)}
+              onOpenEod={() => setEodOpen(true)}
+              onSelectReceipt={setSelectedReceipt}
               onQuickLogClick={() => setActiveTab('log')}
               onNotify={notifyAndSync}
             />
@@ -276,6 +328,9 @@ export function App() {
               config={data.config}
               accounts={data.accounts}
               accountBalances={data.accountBalances}
+              prefill={logPrefill}
+              onOpenEod={() => setEodOpen(true)}
+              onOpenHistory={() => setHistoryOpen(true)}
               onLogged={(message, undoId) => {
                 showToast(
                   message,
@@ -299,6 +354,8 @@ export function App() {
             <AccountsPage
               accountBalances={data.accountBalances}
               income={data.income}
+              privacy={privacy}
+              onLogMissingExpense={handleLogMissingExpense}
               onNotify={notifyAndSync}
             />
           )}
@@ -307,6 +364,7 @@ export function App() {
             <RecurringPage
               recurringBreakdown={data.recurringBreakdown}
               accounts={data.accounts}
+              savedContacts={data.config.saved_contacts ?? []}
               latestRate={data.latestRate}
               whatIfCanceledIds={whatIfCanceledIds}
               onToggleWhatIf={toggleWhatIf}
@@ -322,13 +380,17 @@ export function App() {
               taksit={data.taksitSummary}
               cardForecasts={data.cardForecasts}
               investments={data.investments}
+              marketRates={data.marketRates}
               inflation={data.inflation}
               inflationReminder={data.inflationReminder}
               accounts={data.accounts}
               latestRate={data.latestRate}
               ziraatSpreadPct={data.config.ziraat_spread_pct}
+              bankSpreads={data.config.bank_spreads ?? {}}
+              bankMetalQuotes={data.config.bank_metal_quotes ?? {}}
               cycleMonth={data.cycle.cycleMonth}
               todayIso={data.todayIso}
+              privacy={privacy}
               onNotify={notifyAndSync}
             />
           )}
@@ -336,7 +398,7 @@ export function App() {
           {activeTab === 'business' && (
             <BusinessPage
               businessPnL={data.businessPnL}
-              accounts={data.accounts}
+              accounts={data.activeAccounts}
               latestRate={data.latestRate}
               onNotify={notifyAndSync}
             />
@@ -369,6 +431,7 @@ export function App() {
         </main>
       </div>
 
+      {/* Global V2 Modals & Drawers */}
       {setupWizardOpen && (
         <SetupWizard
           isOpen={setupWizardOpen}
@@ -381,6 +444,36 @@ export function App() {
           }}
         />
       )}
+
+      <ExpenseHistoryModal
+        isOpen={historyOpen}
+        expenses={data.expenses}
+        accounts={data.accounts}
+        onClose={() => setHistoryOpen(false)}
+        onSelectReceipt={(exp) => setSelectedReceipt(exp)}
+      />
+
+      <EodCheckInModal
+        isOpen={eodOpen}
+        todayIso={data.todayIso}
+        config={data.config}
+        accounts={data.accounts}
+        accountBalances={data.accountBalances}
+        expenses={data.expenses}
+        safeToSpend={data.safeToSpend}
+        onClose={() => setEodOpen(false)}
+        onNotify={notifyAndSync}
+        onLogMissingDiscrepancy={handleLogMissingExpense}
+      />
+
+      <ReceiptDetailDrawer
+        expense={selectedReceipt}
+        onClose={() => setSelectedReceipt(null)}
+        onDelete={async (exp) => {
+          await deleteExpense(exp.id);
+          notifyAndSync('Deleted entry', 'info');
+        }}
+      />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       <BottomNav activeTab={activeTab} onChange={setActiveTab} />

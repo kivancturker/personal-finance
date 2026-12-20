@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   Scissors,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type {
   Account,
@@ -16,11 +18,13 @@ import type {
   MarketRate,
   Recurring,
   RecurringCategory,
+  SavedContact,
 } from '@budget-os/shared';
 import { deleteRecurring, saveRecurring } from '../db/sync';
 import {
   formatCurrency,
   formatTry,
+  isAccountActive,
   type RecurringBreakdown,
   type RecurringItemCost,
 } from '../domain';
@@ -28,6 +32,7 @@ import {
 interface RecurringPageProps {
   recurringBreakdown: RecurringBreakdown;
   accounts: Account[];
+  savedContacts: SavedContact[];
   latestRate: MarketRate;
   whatIfCanceledIds: Set<string>;
   onToggleWhatIf: (id: string) => void;
@@ -38,13 +43,17 @@ interface RecurringPageProps {
 export function RecurringPage({
   recurringBreakdown,
   accounts,
+  savedContacts,
   latestRate,
   whatIfCanceledIds,
   onToggleWhatIf,
   onClearWhatIf,
   onNotify,
 }: RecurringPageProps) {
-  const [showAdd, setShowAdd] = useState(false);
+  const activeAccounts = useMemo(() => accounts.filter(isAccountActive), [accounts]);
+
+  const [showForm, setShowForm] = useState(false);
+  const [editingItem, setEditingItem] = useState<Recurring | null>(null);
   const [name, setName] = useState('');
   const [category, setCategory] = useState<RecurringCategory>('subscription');
   const [amount, setAmount] = useState('');
@@ -53,20 +62,23 @@ export function RecurringPage({
   const [billingDay, setBillingDay] = useState('15');
   const [paymentMethod, setPaymentMethod] = useState(
     () =>
-      accounts.find((a) => a.account_type === 'credit_card')?.account_name ??
-      accounts[0]?.account_name ??
-      'Ziraat Bankkart'
+      activeAccounts.find((a) => a.account_type === 'credit_card')?.account_name ??
+      activeAccounts[0]?.account_name ??
+      ''
   );
   const [isMandatory, setIsMandatory] = useState(false);
 
   useEffect(() => {
-    if (accounts.length > 0 && !accounts.some((a) => a.account_name === paymentMethod)) {
+    if (
+      activeAccounts.length > 0 &&
+      !accounts.some((a) => a.account_name === paymentMethod)
+    ) {
       const preferred =
-        accounts.find((a) => a.account_type === 'credit_card')?.account_name ??
-        accounts[0].account_name;
+        activeAccounts.find((a) => a.account_type === 'credit_card')?.account_name ??
+        activeAccounts[0].account_name;
       setPaymentMethod(preferred);
     }
-  }, [accounts, paymentMethod]);
+  }, [activeAccounts, accounts, paymentMethod]);
 
   const nonNegotiables = recurringBreakdown.items.filter(
     (x) => x.item.category === 'non_negotiable'
@@ -75,28 +87,81 @@ export function RecurringPage({
     (x) => x.item.category === 'subscription'
   );
 
-  const handleAdd = async (e: React.FormEvent) => {
+  const openNewForm = () => {
+    setEditingItem(null);
+    setName('');
+    setCategory('subscription');
+    setAmount('');
+    setCurrency('TRY');
+    setBillingCycle('monthly');
+    setBillingDay('15');
+    setPaymentMethod(
+      activeAccounts.find((a) => a.account_type === 'credit_card')?.account_name ??
+        activeAccounts[0]?.account_name ??
+        ''
+    );
+    setIsMandatory(false);
+    setShowForm(true);
+  };
+
+  const openEditForm = (item: Recurring) => {
+    setEditingItem(item);
+    setName(item.name);
+    setCategory(item.category);
+    setAmount(String(item.amount));
+    setCurrency(item.currency);
+    setBillingCycle(item.billing_cycle);
+    setBillingDay(String(item.billing_day));
+    setPaymentMethod(item.payment_method);
+    setIsMandatory(item.is_mandatory);
+    setShowForm(true);
+  };
+
+  const prefillFromContact = (contact: SavedContact) => {
+    setEditingItem(null);
+    setName(`Transfer → ${contact.name}${contact.bank_name ? ` (${contact.bank_name})` : ''}`);
+    setCategory('non_negotiable');
+    setCurrency('TRY');
+    setBillingCycle('monthly');
+    setPaymentMethod(
+      activeAccounts.find((a) => a.account_type === 'cash')?.account_name ??
+        activeAccounts[0]?.account_name ??
+        ''
+    );
+    setIsMandatory(contact.default_is_mandatory);
+    setShowForm(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedAmount = parseFloat(amount.replace(',', '.'));
     if (!name.trim() || !parsedAmount || parsedAmount <= 0) return;
 
     await saveRecurring({
+      id: editingItem?.id,
+      created_by: editingItem?.created_by,
       name: name.trim(),
       category,
       amount: parsedAmount,
       currency,
       billing_cycle: billingCycle,
       billing_day: Math.min(31, Math.max(1, Number(billingDay) || 15)),
-      payment_method: paymentMethod,
+      payment_method: paymentMethod || activeAccounts[0]?.account_name || 'Main Bank',
       is_mandatory: category === 'non_negotiable' ? true : isMandatory,
-      status: 'active',
-      is_private: false,
+      status: editingItem?.status ?? 'active',
+      is_private: editingItem?.is_private ?? false,
     });
 
+    setShowForm(false);
+    setEditingItem(null);
     setName('');
     setAmount('');
-    setShowAdd(false);
-    onNotify(`Added "${name.trim()}" to Recurring`, 'success');
+    onNotify(
+      editingItem
+        ? `Updated "${name.trim()}"`
+        : `Added "${name.trim()}" to Recurring`,
+      'success'
+    );
   };
 
   const toggleStatus = async (item: Recurring) => {
@@ -137,7 +202,8 @@ export function RecurringPage({
               </p>
               {item.currency !== 'TRY' && (
                 <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
-                  {formatCurrency(item.amount, item.currency)}/{item.billing_cycle === 'yearly' ? 'yr' : 'mo'}
+                  {formatCurrency(item.amount, item.currency)}/
+                  {item.billing_cycle === 'yearly' ? 'yr' : 'mo'}
                 </span>
               )}
               {!item.is_mandatory && item.category === 'subscription' && (
@@ -152,7 +218,10 @@ export function RecurringPage({
               )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Day {item.billing_day} · {item.payment_method}
+              Day {item.billing_day} ·{' '}
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                {item.payment_method}
+              </span>
               {item.billing_cycle === 'yearly' ? ' · Yearly' : ''}
             </p>
           </div>
@@ -192,7 +261,16 @@ export function RecurringPage({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => toggleStatus(item)}
+              onClick={() => openEditForm(item)}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+              aria-label="Edit recurring item"
+              title="Edit & rebind card"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleStatus(item)}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
             >
               {item.status === 'active' ? (
@@ -234,7 +312,7 @@ export function RecurringPage({
             {formatTry(Math.round(recurringBreakdown.nonNegotiablesMonthly))}
             <span className="text-xs font-medium text-slate-400">/mo</span>
           </p>
-          <p className="mt-0.5 text-[11px] text-slate-500">Rent &amp; core bills</p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Rent, bills &amp; recurring transfers</p>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900/80">
@@ -279,13 +357,13 @@ export function RecurringPage({
       )}
 
       {/* FX Rate Reference + Add Button */}
-      <div className="flex items-center justify-between px-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <span className="tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
           FX rates: $1 = ₺{latestRate.usd_try.toFixed(2)} · €1 = ₺{latestRate.eur_try.toFixed(2)}
         </span>
         <button
           type="button"
-          onClick={() => setShowAdd((v) => !v)}
+          onClick={() => (showForm && !editingItem ? setShowForm(false) : openNewForm())}
           className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -293,16 +371,39 @@ export function RecurringPage({
         </button>
       </div>
 
-      {/* Add Form */}
-      {showAdd && (
+      {/* Quick Regular Transfer from Saved Contacts (Spec §9.8) */}
+      {savedContacts.length > 0 && !showForm && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/60">
+          <span className="inline-flex items-center gap-1 font-bold text-slate-500">
+            <Users className="h-3.5 w-3.5 text-sky-500" />
+            Schedule regular transfer to:
+          </span>
+          {savedContacts.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => prefillFromContact(c)}
+              className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-bold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+            >
+              + {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Add / Edit Form */}
+      {showForm && (
         <form
-          onSubmit={handleAdd}
+          onSubmit={handleSave}
           className="space-y-3 rounded-2xl border border-emerald-500/30 bg-white p-4 dark:bg-slate-900"
         >
+          <p className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            {editingItem ? `Edit Recurring: ${editingItem.name}` : 'New Recurring Bill / Subscription'}
+          </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <input
               type="text"
-              placeholder="Name (e.g. Rent, Netflix, Cursor Pro)"
+              placeholder="Name (e.g. Rent, Netflix, Monthly Sister Support)"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -314,7 +415,7 @@ export function RecurringPage({
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-950"
             >
               <option value="subscription">Subscription (Negotiable)</option>
-              <option value="non_negotiable">Non-Negotiable (Rent/Bills)</option>
+              <option value="non_negotiable">Non-Negotiable (Rent/Bills/Regular Transfer)</option>
             </select>
 
             <div className="flex gap-2">
@@ -361,9 +462,9 @@ export function RecurringPage({
             <select
               value={paymentMethod}
               onChange={(e) => setPaymentMethod(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-950"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold dark:border-slate-800 dark:bg-slate-950"
             >
-              {accounts.map((acc) => (
+              {activeAccounts.map((acc) => (
                 <option key={acc.id} value={acc.account_name}>
                   {acc.account_name}
                 </option>
@@ -385,7 +486,10 @@ export function RecurringPage({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowAdd(false)}
+              onClick={() => {
+                setShowForm(false);
+                setEditingItem(null);
+              }}
               className="rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-500"
             >
               Cancel
@@ -394,7 +498,7 @@ export function RecurringPage({
               type="submit"
               className="rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-bold text-slate-950"
             >
-              Save Item
+              {editingItem ? 'Save Changes' : 'Save Item'}
             </button>
           </div>
         </form>
@@ -402,7 +506,6 @@ export function RecurringPage({
 
       {/* Desktop 12-Col Split: Non-Negotiables (5) + Subscriptions (7) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start lg:gap-6">
-        {/* Non-Negotiables Section */}
         <section className="space-y-2.5 lg:col-span-5">
           <div className="flex items-center gap-1.5 px-0.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <CalendarClock className="h-4 w-4 text-emerald-500" />
@@ -410,18 +513,17 @@ export function RecurringPage({
           </div>
           {nonNegotiables.length === 0 ? (
             <p className="rounded-2xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-800">
-              No non-negotiables yet. Add Rent (15th) and fixed utilities.
+              No non-negotiables yet. Add Rent and fixed utilities.
             </p>
           ) : (
             nonNegotiables.map((entry) => renderCard(entry, false))
           )}
         </section>
 
-        {/* Subscriptions Section */}
         <section className="space-y-2.5 lg:col-span-7">
           <div className="flex items-center justify-between px-0.5">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Subscriptions (Toggle What-If Cancel)
+              Subscriptions (Bound to Cards · What-If Cancel)
             </span>
             <span className="text-[11px] text-slate-400">TRY / USD / EUR</span>
           </div>

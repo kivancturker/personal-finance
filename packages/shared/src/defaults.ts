@@ -13,6 +13,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     'home',
     'tech',
     'social',
+    'transfer',
   ],
   mandatory_reasons: ['Essentials', 'Work', 'Health', 'Bills', 'Family'],
   unnecessary_reasons: [
@@ -22,46 +23,22 @@ export const DEFAULT_CONFIG: AppConfig = {
     'Convenience',
     'Social pressure',
   ],
-  routine_presets: [
-    {
-      id: 'go_office',
-      label: '🚇 Go to Office',
-      unit_price: 80,
-      tags: ['commute'],
-      is_mandatory: true,
-      reason: 'Work',
-      payment_method: 'Ziraat Bankkart',
-      default_qty: 1,
-      quick_qtys: [1, 2],
-    },
-    {
-      id: 'ret_office',
-      label: '🚇 Return from Office',
-      unit_price: 80,
-      tags: ['commute'],
-      is_mandatory: true,
-      reason: 'Work',
-      payment_method: 'Ziraat Bankkart',
-      default_qty: 1,
-      quick_qtys: [1, 2],
-    },
-    {
-      id: 'water_5l',
-      label: '💧 5L Water',
-      unit_price: 35,
-      tags: ['groceries', 'home'],
-      is_mandatory: true,
-      reason: 'Essentials',
-      payment_method: 'Pluxee',
-      default_qty: 1,
-      quick_qtys: [1, 2, 6],
-    },
-  ],
+  routine_presets: [],
   AI_Visibility: {
     share_salary: false,
+    share_accounts_and_balances: false,
+    share_credit_cards: false,
     share_investments: 'PERCENT_ONLY',
     share_business: true,
+    share_receipts: false,
+    include_private_rows: false,
   },
+  saved_contacts: [],
+  bank_spreads: {
+    'Ziraat Bank': 1.8,
+    DenizBank: 2.0,
+  },
+  bank_metal_quotes: {},
 };
 
 export const TAB_HEADERS: Record<SheetTabName, string[]> = {
@@ -77,6 +54,14 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'due_day',
     'is_private',
     'updated_at',
+    // V2 columns (appended safely)
+    'status',
+    'balance_as_of_date',
+    'monthly_interest_rate_pct',
+    'unpaid_statement_balance',
+    'source_note',
+    'created_by',
+    'updated_by',
   ],
   Income: [
     'id',
@@ -89,6 +74,13 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'notes',
     'is_private',
     'updated_at',
+    // V2 columns
+    'counts_in_safe_to_spend',
+    'affects_balance',
+    'sender_name',
+    'sender_bank',
+    'created_by',
+    'updated_by',
   ],
   Recurring: [
     'id',
@@ -103,6 +95,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'status',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Expenses: [
     'id',
@@ -118,6 +113,15 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'notes',
     'is_private',
     'updated_at',
+    // V2 columns
+    'merchant',
+    'recipient_bank',
+    'transfer_channel',
+    'transfer_fee',
+    'affects_balance',
+    'receipt_items',
+    'created_by',
+    'updated_by',
   ],
   Installments: [
     'id',
@@ -131,6 +135,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'reason',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Business: [
     'id',
@@ -145,6 +152,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'notes',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Investments: [
     'id',
@@ -158,6 +168,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'bank',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Goals: [
     'id',
@@ -169,6 +182,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'deadline',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Wishlist: [
     'id',
@@ -183,6 +199,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'status',
     'is_private',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Market_Rates: [
     'date',
@@ -192,6 +211,15 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'silver_gram_try',
     'rate_type',
     'updated_at',
+    // V2 columns
+    'bank_name',
+    'gold_buy_try',
+    'gold_sell_try',
+    'silver_buy_try',
+    'silver_sell_try',
+    'source_note',
+    'created_by',
+    'updated_by',
   ],
   Inflation: [
     'id',
@@ -201,6 +229,9 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     'source_url',
     'credibility_note',
     'updated_at',
+    // V2 columns
+    'created_by',
+    'updated_by',
   ],
   Config: ['key', 'value', 'updated_at'],
 };

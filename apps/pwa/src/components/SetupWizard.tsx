@@ -18,7 +18,7 @@ import type {
   Currency,
   RecurringCategory,
 } from '@budget-os/shared';
-import { clearAllLocalData, clearDemoFlag } from '../db/seed';
+import { clearAllLocalData } from '../db/seed';
 import {
   saveAccount,
   saveConfigKey,
@@ -43,6 +43,7 @@ interface DraftAccount {
   starting_balance: string;
   statement_day: string;
   due_day: string;
+  monthly_interest_rate_pct: string;
 }
 
 interface DraftRecurring {
@@ -91,6 +92,7 @@ export function SetupWizard({
       starting_balance: '0',
       statement_day: '',
       due_day: '',
+      monthly_interest_rate_pct: '',
     },
     {
       key: 'a2',
@@ -100,6 +102,7 @@ export function SetupWizard({
       starting_balance: '0',
       statement_day: '15',
       due_day: '25',
+      monthly_interest_rate_pct: '4.25',
     },
   ]);
 
@@ -163,6 +166,7 @@ export function SetupWizard({
   const addDraftAccount = (presetType: AccountType = 'cash') => {
     const labelMap: Record<AccountType, string> = {
       cash: 'Bank Account',
+      physical_cash: 'Cash on Me',
       credit_card: 'Credit Card',
       investment: 'Investment Account',
       meal_card: 'Meal Card (Pluxee/Multinet)',
@@ -172,11 +176,12 @@ export function SetupWizard({
       {
         key: `acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         account_name: labelMap[presetType],
-        bank_name: '',
+        bank_name: presetType === 'physical_cash' ? 'Wallet' : '',
         account_type: presetType,
         starting_balance: '0',
         statement_day: presetType === 'credit_card' ? '15' : '',
         due_day: presetType === 'credit_card' ? '25' : '',
+        monthly_interest_rate_pct: presetType === 'credit_card' ? '4.25' : '',
       },
     ]);
   };
@@ -225,8 +230,6 @@ export function SetupWizard({
     try {
       if (wipeExisting) {
         await clearAllLocalData();
-      } else {
-        await clearDemoFlag();
       }
 
       const payday = Math.min(28, Math.max(1, Number(cycleStartDay) || 5));
@@ -272,7 +275,8 @@ export function SetupWizard({
         is_private: false,
       });
 
-      // Save Accounts
+      // Save Accounts with today's balance_as_of_date anchor
+      const todayIso = toIsoDate(new Date());
       const savedAccountNames: string[] = [];
       for (const acc of accounts) {
         const name = acc.account_name.trim();
@@ -289,11 +293,16 @@ export function SetupWizard({
             acc.account_type === 'credit_card' ? Number(acc.statement_day) || 15 : null,
           due_day: acc.account_type === 'credit_card' ? Number(acc.due_day) || 25 : null,
           is_private: false,
+          status: 'active',
+          balance_as_of_date: todayIso,
+          monthly_interest_rate_pct:
+            acc.account_type === 'credit_card'
+              ? parseFloat(acc.monthly_interest_rate_pct.replace(',', '.')) || undefined
+              : undefined,
         });
       }
 
       // Save Salary & Optional Meal Allowance in the active cycle so Safe-to-Spend activates immediately
-      const todayIso = toIsoDate(new Date());
       const cycle = getPaydayCycle(todayIso, payday);
 
       const parsedSalary = parseFloat(salaryAmount.replace(',', '.'));
@@ -530,6 +539,13 @@ export function SetupWizard({
                   </button>
                   <button
                     type="button"
+                    onClick={() => addDraftAccount('physical_cash')}
+                    className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3 w-3" /> Cash on Me
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => addDraftAccount('credit_card')}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold dark:border-slate-800 dark:bg-slate-950"
                   >
@@ -571,6 +587,7 @@ export function SetupWizard({
                         className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold sm:col-span-3 dark:border-slate-800 dark:bg-slate-900"
                       >
                         <option value="cash">Cash / Bank</option>
+                        <option value="physical_cash">Cash on Me (Wallet)</option>
                         <option value="credit_card">Credit Card</option>
                         <option value="investment">Investment</option>
                         <option value="meal_card">Meal Card</option>
@@ -595,12 +612,12 @@ export function SetupWizard({
                       </button>
                     </div>
                     {acc.account_type === 'credit_card' && (
-                      <div className="mt-2 grid grid-cols-2 gap-2">
+                      <div className="mt-2 grid grid-cols-3 gap-2">
                         <input
                           type="number"
                           min="1"
                           max="31"
-                          placeholder="Statement day (e.g. 15)"
+                          placeholder="Statement day (15)"
                           value={acc.statement_day}
                           onChange={(e) =>
                             updateAccount(acc.key, { statement_day: e.target.value })
@@ -611,9 +628,20 @@ export function SetupWizard({
                           type="number"
                           min="1"
                           max="31"
-                          placeholder="Due day (e.g. 25)"
+                          placeholder="Due day (25)"
                           value={acc.due_day}
                           onChange={(e) => updateAccount(acc.key, { due_day: e.target.value })}
+                          className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-800 dark:bg-slate-900"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Interest %/mo (4.25)"
+                          value={acc.monthly_interest_rate_pct}
+                          onChange={(e) =>
+                            updateAccount(acc.key, { monthly_interest_rate_pct: e.target.value })
+                          }
                           className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-800 dark:bg-slate-900"
                         />
                       </div>

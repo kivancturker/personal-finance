@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Cloud,
   Database,
   Download,
@@ -13,9 +14,8 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  CheckCircle2,
 } from 'lucide-react';
-import type { Account, AppConfig, Goal, RoutinePreset } from '@budget-os/shared';
+import type { Account, AIVisibility, AppConfig, Goal, RoutinePreset } from '@budget-os/shared';
 import {
   loadSyncSettings,
   pingAppsScript,
@@ -23,9 +23,9 @@ import {
   type SyncConnectionSettings,
 } from '../api/client';
 import { db } from '../db/database';
-import { clearAllLocalData, loadSampleData } from '../db/seed';
+import { clearAllLocalData } from '../db/seed';
 import { pullFromSheet, saveConfigKey, saveGoal } from '../db/sync';
-import { resolveGoalAmount } from '../domain';
+import { isAccountActive, resolveGoalAmount } from '../domain';
 import type { ThemeMode } from '../hooks/useTheme';
 
 interface SettingsPageProps {
@@ -55,6 +55,8 @@ export function SettingsPage({
   onOpenSetupWizard,
   onNotify,
 }: SettingsPageProps) {
+  const activeAccounts = accounts.filter(isAccountActive);
+
   const [syncSettings, setSyncSettings] = useState<SyncConnectionSettings>(() =>
     loadSyncSettings()
   );
@@ -78,7 +80,7 @@ export function SettingsPage({
   const [presetLabel, setPresetLabel] = useState('');
   const [presetPrice, setPresetPrice] = useState('');
   const [presetPayment, setPresetPayment] = useState(
-    () => accounts[0]?.account_name ?? 'Ziraat Bankkart'
+    () => activeAccounts[0]?.account_name ?? ''
   );
   const [presetQtys, setPresetQtys] = useState('1, 2');
 
@@ -93,10 +95,33 @@ export function SettingsPage({
   }, [goals, cycleMonth]);
 
   useEffect(() => {
-    if (accounts.length > 0 && !accounts.some((a) => a.account_name === presetPayment)) {
-      setPresetPayment(accounts[0].account_name);
+    if (
+      activeAccounts.length > 0 &&
+      !activeAccounts.some((a) => a.account_name === presetPayment)
+    ) {
+      setPresetPayment(activeAccounts[0].account_name);
     }
-  }, [accounts, presetPayment]);
+  }, [activeAccounts, presetPayment]);
+
+  const updateAiVisibility = async (patch: Partial<AIVisibility>) => {
+    await saveConfigKey('AI_Visibility', {
+      ...config.AI_Visibility,
+      ...patch,
+    });
+  };
+
+  const permitFullAiAccess = async () => {
+    await saveConfigKey('AI_Visibility', {
+      share_salary: true,
+      share_accounts_and_balances: true,
+      share_credit_cards: true,
+      share_investments: 'FULL',
+      share_business: true,
+      share_receipts: true,
+      include_private_rows: true,
+    });
+    onNotify('Enabled Full AI Planning Access (syncs to Google Sheet)', 'success');
+  };
 
   const handleSaveConnection = (e: React.FormEvent) => {
     e.preventDefault();
@@ -351,6 +376,103 @@ export function SettingsPage({
         </form>
       </section>
 
+      {/* Expanded AI Privacy Firewall Config (Spec §9.10) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-amber-500" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              AI Privacy Policy (MCP Firewall)
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => void permitFullAiAccess()}
+            className="inline-flex items-center gap-1 rounded-xl bg-indigo-500 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-indigo-400"
+          >
+            <Sparkles className="h-3 w-3" />
+            Permit Full AI Planning Access
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Enforced in code before any data reaches Gemini or MCP agents. Toggle individual scopes
+          or enable full planning access.
+        </p>
+
+        <div className="mt-3 space-y-2 text-xs">
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Share raw salary &amp; income</span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.share_salary)}
+              onChange={(e) => void updateAiVisibility({ share_salary: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Share bank accounts, pocket cash &amp; balances</span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.share_accounts_and_balances)}
+              onChange={(e) =>
+                void updateAiVisibility({ share_accounts_and_balances: e.target.checked })
+              }
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Share credit cards, debt &amp; interest rates</span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.share_credit_cards)}
+              onChange={(e) => void updateAiVisibility({ share_credit_cards: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Share itemized receipts &amp; merchants</span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.share_receipts)}
+              onChange={(e) => void updateAiVisibility({ share_receipts: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Share side-business P&amp;L</span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.share_business)}
+              onChange={(e) => void updateAiVisibility({ share_business: e.target.checked })}
+            />
+          </label>
+          <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
+            <span className="font-semibold">Investments visibility</span>
+            <select
+              value={config.AI_Visibility.share_investments}
+              onChange={(e) =>
+                void updateAiVisibility({
+                  share_investments: e.target.value as 'NONE' | 'PERCENT_ONLY' | 'FULL',
+                })
+              }
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
+            >
+              <option value="NONE">Hidden (NONE)</option>
+              <option value="PERCENT_ONLY">Percentages Only</option>
+              <option value="FULL">Full Balances</option>
+            </select>
+          </div>
+          <label className="flex items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+            <span className="font-semibold text-amber-900 dark:text-amber-100">
+              Include 🔒 Private rows when discussing plans with AI
+            </span>
+            <input
+              type="checkbox"
+              checked={Boolean(config.AI_Visibility.include_private_rows)}
+              onChange={(e) =>
+                void updateAiVisibility({ include_private_rows: e.target.checked })
+              }
+            />
+          </label>
+        </div>
+      </section>
+
       {/* Cycle & Targets */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
         <div className="flex items-center gap-2">
@@ -437,7 +559,7 @@ export function SettingsPage({
               </div>
               <button
                 type="button"
-                onClick={() => handleRemovePreset(p.id)}
+                onClick={() => void handleRemovePreset(p.id)}
                 className="text-slate-400 hover:text-rose-500"
                 aria-label="Remove preset"
               >
@@ -474,7 +596,7 @@ export function SettingsPage({
             onChange={(e) => setPresetPayment(e.target.value)}
             className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950"
           >
-            {accounts.map((a) => (
+            {activeAccounts.map((a) => (
               <option key={a.id} value={a.account_name}>
                 {a.account_name}
               </option>
@@ -490,67 +612,8 @@ export function SettingsPage({
         </form>
       </section>
 
-      {/* AI Privacy Firewall Config */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
-        <div className="flex items-center gap-2">
-          <Shield className="h-4 w-4 text-amber-500" />
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-            AI Privacy Policy (MCP Firewall)
-          </h2>
-        </div>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Enforced in code before any data reaches Gemini or external AI agents.
-        </p>
-
-        <div className="mt-3 space-y-2.5 text-xs">
-          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 dark:bg-slate-950">
-            <span className="font-semibold">Share raw salary with AI</span>
-            <input
-              type="checkbox"
-              checked={config.AI_Visibility.share_salary}
-              onChange={(e) =>
-                saveConfigKey('AI_Visibility', {
-                  ...config.AI_Visibility,
-                  share_salary: e.target.checked,
-                })
-              }
-            />
-          </label>
-          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 dark:bg-slate-950">
-            <span className="font-semibold">Share side-business P&amp;L</span>
-            <input
-              type="checkbox"
-              checked={config.AI_Visibility.share_business}
-              onChange={(e) =>
-                saveConfigKey('AI_Visibility', {
-                  ...config.AI_Visibility,
-                  share_business: e.target.checked,
-                })
-              }
-            />
-          </label>
-          <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950">
-            <span className="font-semibold">Investments visibility</span>
-            <select
-              value={config.AI_Visibility.share_investments}
-              onChange={(e) =>
-                saveConfigKey('AI_Visibility', {
-                  ...config.AI_Visibility,
-                  share_investments: e.target.value as 'NONE' | 'PERCENT_ONLY' | 'FULL',
-                })
-              }
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-            >
-              <option value="NONE">Hidden (NONE)</option>
-              <option value="PERCENT_ONLY">Percentages Only</option>
-              <option value="FULL">Full Balances</option>
-            </select>
-          </div>
-        </div>
-      </section>
-
-      {/* Appearance & Local Data */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
+      {/* Appearance & Local Data (Spec §9.1 — No mock/demo data seeding!) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 lg:col-span-2">
         <div className="flex items-center gap-2">
           <Database className="h-4 w-4 text-slate-500" />
           <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -564,7 +627,11 @@ export function SettingsPage({
             onClick={onToggleTheme}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-950"
           >
-            {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
             Switch to {theme === 'dark' ? 'Light' : 'Dark'} Theme
           </button>
 
@@ -574,7 +641,7 @@ export function SettingsPage({
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-950"
           >
             <Download className="h-4 w-4" />
-            Export JSON
+            Export JSON Backup
           </button>
 
           <button
@@ -584,17 +651,6 @@ export function SettingsPage({
           >
             <Sparkles className="h-3.5 w-3.5" />
             Reset &amp; Start Setup Wizard
-          </button>
-
-          <button
-            type="button"
-            onClick={async () => {
-              await loadSampleData();
-              onNotify('Loaded sample Ziraat + Pluxee dataset', 'success');
-            }}
-            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300"
-          >
-            Load Sample Data
           </button>
 
           <button

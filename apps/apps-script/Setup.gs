@@ -1,6 +1,7 @@
 /**
- * Budget OS — One-Click Google Sheet Initializer (Stage 1, V1-V3 ready)
- * Creates all 11 data tabs + Config + Recurring_History upfront so V2/V3 require zero migrations.
+ * Budget OS — One-Click Google Sheet Initializer & V2 Non-Destructive Migrator
+ * Creates all 11 data tabs + Config + Recurring_History upfront, and safely migrates
+ * existing sheets by appending missing V2 header columns without modifying user rows.
  */
 
 const TAB_SCHEMA = {
@@ -16,6 +17,13 @@ const TAB_SCHEMA = {
     'due_day',
     'is_private',
     'updated_at',
+    'status',
+    'balance_as_of_date',
+    'monthly_interest_rate_pct',
+    'unpaid_statement_balance',
+    'source_note',
+    'created_by',
+    'updated_by',
   ],
   Income: [
     'id',
@@ -28,6 +36,12 @@ const TAB_SCHEMA = {
     'notes',
     'is_private',
     'updated_at',
+    'counts_in_safe_to_spend',
+    'affects_balance',
+    'sender_name',
+    'sender_bank',
+    'created_by',
+    'updated_by',
   ],
   Recurring: [
     'id',
@@ -42,6 +56,8 @@ const TAB_SCHEMA = {
     'status',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Expenses: [
     'id',
@@ -57,6 +73,14 @@ const TAB_SCHEMA = {
     'notes',
     'is_private',
     'updated_at',
+    'merchant',
+    'recipient_bank',
+    'transfer_channel',
+    'transfer_fee',
+    'affects_balance',
+    'receipt_items',
+    'created_by',
+    'updated_by',
   ],
   Installments: [
     'id',
@@ -70,6 +94,8 @@ const TAB_SCHEMA = {
     'reason',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Business: [
     'id',
@@ -84,6 +110,8 @@ const TAB_SCHEMA = {
     'notes',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Investments: [
     'id',
@@ -97,6 +125,8 @@ const TAB_SCHEMA = {
     'bank',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Goals: [
     'id',
@@ -108,6 +138,8 @@ const TAB_SCHEMA = {
     'deadline',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Wishlist: [
     'id',
@@ -122,6 +154,8 @@ const TAB_SCHEMA = {
     'status',
     'is_private',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Market_Rates: [
     'date',
@@ -131,6 +165,14 @@ const TAB_SCHEMA = {
     'silver_gram_try',
     'rate_type',
     'updated_at',
+    'bank_name',
+    'gold_buy_try',
+    'gold_sell_try',
+    'silver_buy_try',
+    'silver_sell_try',
+    'source_note',
+    'created_by',
+    'updated_by',
   ],
   Inflation: [
     'id',
@@ -140,6 +182,8 @@ const TAB_SCHEMA = {
     'source_url',
     'credibility_note',
     'updated_at',
+    'created_by',
+    'updated_by',
   ],
   Config: ['key', 'value', 'updated_at'],
   Recurring_History: [
@@ -167,6 +211,7 @@ const DEFAULT_CONFIG_ROWS = [
       'home',
       'tech',
       'social',
+      'transfer',
     ]),
   ],
   [
@@ -183,62 +228,32 @@ const DEFAULT_CONFIG_ROWS = [
       'Social pressure',
     ]),
   ],
-  [
-    'routine_presets',
-    JSON.stringify([
-      {
-        id: 'go_office',
-        label: '🚇 Go to Office',
-        unit_price: 80,
-        tags: ['commute'],
-        is_mandatory: true,
-        reason: 'Work',
-        payment_method: 'Ziraat Bankkart',
-        default_qty: 1,
-        quick_qtys: [1, 2],
-      },
-      {
-        id: 'ret_office',
-        label: '🚇 Return from Office',
-        unit_price: 80,
-        tags: ['commute'],
-        is_mandatory: true,
-        reason: 'Work',
-        payment_method: 'Ziraat Bankkart',
-        default_qty: 1,
-        quick_qtys: [1, 2],
-      },
-      {
-        id: 'water_5l',
-        label: '💧 5L Water',
-        unit_price: 35,
-        tags: ['groceries', 'home'],
-        is_mandatory: true,
-        reason: 'Essentials',
-        payment_method: 'Pluxee',
-        default_qty: 1,
-        quick_qtys: [1, 2, 6],
-      },
-    ]),
-  ],
+  ['routine_presets', JSON.stringify([])],
   [
     'AI_Visibility',
     JSON.stringify({
       share_salary: false,
+      share_accounts_and_balances: false,
+      share_credit_cards: false,
       share_investments: 'PERCENT_ONLY',
       share_business: true,
+      share_receipts: false,
+      include_private_rows: false,
     }),
   ],
+  ['saved_contacts', JSON.stringify([])],
+  ['bank_spreads', JSON.stringify({ 'Ziraat Bank': 1.8, DenizBank: 2.0 })],
+  ['bank_metal_quotes', JSON.stringify({})],
 ];
 
 /**
- * Adds a custom menu in Google Sheets for one-click initialization.
+ * Adds a custom menu in Google Sheets for one-click initialization and safe V2 migration.
  */
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Budget OS')
     .addItem('Initialize All Tabs & Config', 'setupBudgetOS')
-    .addItem('Seed Starter Accounts & Goals (Empty Sheets Only)', 'seedStarterData')
+    .addItem('Migrate Sheet Headers (V2 Safe Upgrade)', 'migrateBudgetOSHeaders')
     .addItem('Generate New API_SECRET', 'generateApiSecretFromMenu')
     .addSeparator()
     .addItem('Install Scheduled Triggers (Monthly + Daily 18:00)', 'installBudgetOSTriggers')
@@ -248,8 +263,18 @@ function onOpen() {
 }
 
 /**
+ * Helper to style header cells consistently.
+ */
+function styleHeaderRange_(range) {
+  range
+    .setFontWeight('bold')
+    .setBackground('#0f172a')
+    .setFontColor('#f8fafc');
+}
+
+/**
  * Creates all 11 data tabs + Config + Recurring_History with styled, frozen headers.
- * Safe to re-run: never deletes existing user rows.
+ * Safe to re-run: never deletes existing user rows; appends any missing V2 columns.
  */
 function setupBudgetOS() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -271,32 +296,13 @@ function setupBudgetOS() {
     if (existingHeaders.length === 0 || existingHeaders[0] === '') {
       const headerRange = sheet.getRange(1, 1, 1, headers.length);
       headerRange.setValues([headers]);
-      headerRange
-        .setFontWeight('bold')
-        .setBackground('#0f172a')
-        .setFontColor('#f8fafc');
+      styleHeaderRange_(headerRange);
       sheet.setFrozenRows(1);
       sheet.autoResizeColumns(1, headers.length);
     }
   });
 
-  // Seed default Config keys if missing
-  const configSheet = ss.getSheetByName('Config');
-  const existingKeys = new Set();
-  if (configSheet.getLastRow() > 1) {
-    const keyVals = configSheet
-      .getRange(2, 1, configSheet.getLastRow() - 1, 1)
-      .getValues();
-    keyVals.forEach(function (r) {
-      if (r[0]) existingKeys.add(String(r[0]));
-    });
-  }
-
-  DEFAULT_CONFIG_ROWS.forEach(function (pair) {
-    if (!existingKeys.has(pair[0])) {
-      configSheet.appendRow([pair[0], pair[1], now]);
-    }
-  });
+  migrateBudgetOSHeaders();
 
   // Remove default empty "Sheet1" if other tabs exist and Sheet1 is empty
   const defaultSheet = ss.getSheetByName('Sheet1');
@@ -308,39 +314,83 @@ function setupBudgetOS() {
 }
 
 /**
- * Optional helper: inserts starter Ziraat/Pluxee accounts and baseline goals if tabs are empty.
+ * Non-destructive V2 header migration (Spec §9.11).
+ * Safely appends any missing V2 columns to existing tabs and missing Config keys
+ * without deleting or modifying any existing user data rows.
  */
-function seedStarterData() {
-  setupBudgetOS();
+function migrateBudgetOSHeaders() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const now = new Date().toISOString();
+  let addedColumnsCount = 0;
+  let addedConfigCount = 0;
 
-  const accountsSheet = ss.getSheetByName('Accounts');
-  if (accountsSheet.getLastRow() <= 1) {
-    const starterAccounts = [
-      ['acc_ziraat_try', 'Ziraat Vadesiz (TRY)', 'Ziraat Bank', 'cash', 'TRY', 25000, true, '', '', false, now],
-      ['acc_ziraat_inv', 'Ziraat Altın/Gümüş', 'Ziraat Bank', 'investment', 'TRY', 21000, true, '', '', false, now],
-      ['acc_ziraat_card', 'Ziraat Bankkart', 'Ziraat Bank', 'credit_card', 'TRY', -6000, true, 15, 25, false, now],
-      ['acc_pluxee', 'Pluxee', 'Pluxee', 'meal_card', 'TRY', 4500, false, '', '', false, now],
-    ];
-    accountsSheet
-      .getRange(2, 1, starterAccounts.length, starterAccounts[0].length)
-      .setValues(starterAccounts);
+  Object.keys(TAB_SCHEMA).forEach(function (tabName) {
+    const expectedHeaders = TAB_SCHEMA[tabName];
+    let sheet = ss.getSheetByName(tabName);
+    if (!sheet) {
+      sheet = ss.insertSheet(tabName);
+    }
+
+    const existingLastCol = sheet.getLastColumn();
+    if (existingLastCol === 0) {
+      const headerRange = sheet.getRange(1, 1, 1, expectedHeaders.length);
+      headerRange.setValues([expectedHeaders]);
+      styleHeaderRange_(headerRange);
+      sheet.setFrozenRows(1);
+      addedColumnsCount += expectedHeaders.length;
+      return;
+    }
+
+    const existingHeaders = sheet
+      .getRange(1, 1, 1, existingLastCol)
+      .getValues()[0]
+      .map(function (h) {
+        return String(h || '').trim();
+      });
+
+    const existingSet = new Set(existingHeaders.filter(Boolean));
+    const missing = expectedHeaders.filter(function (col) {
+      return !existingSet.has(col);
+    });
+
+    if (missing.length > 0) {
+      const startCol = existingLastCol + 1;
+      const appendRange = sheet.getRange(1, startCol, 1, missing.length);
+      appendRange.setValues([missing]);
+      styleHeaderRange_(appendRange);
+      addedColumnsCount += missing.length;
+    }
+  });
+
+  // Seed missing default Config keys without overwriting existing user config
+  const configSheet = ss.getSheetByName('Config');
+  if (configSheet) {
+    const existingKeys = new Set();
+    if (configSheet.getLastRow() > 1) {
+      const keyVals = configSheet
+        .getRange(2, 1, configSheet.getLastRow() - 1, 1)
+        .getValues();
+      keyVals.forEach(function (r) {
+        if (r[0]) existingKeys.add(String(r[0]).trim());
+      });
+    }
+
+    DEFAULT_CONFIG_ROWS.forEach(function (pair) {
+      if (!existingKeys.has(pair[0])) {
+        configSheet.appendRow([pair[0], pair[1], now]);
+        addedConfigCount += 1;
+      }
+    });
   }
 
-  const goalsSheet = ss.getSheetByName('Goals');
-  if (goalsSheet.getLastRow() <= 1) {
-    const starterGoals = [
-      ['goal_100k', 'wealth_milestone', 'Reach 100k TRY', 100000, '', 'ALL', '2027-06-05', false, now],
-      ['goal_unnecessary_cap', 'unnecessary_cap', 'Monthly Unnecessary Cap', 4000, '', 'ALL', '', false, now],
-      ['goal_monthly_savings', 'monthly_savings', 'Monthly Savings Target', 15000, '', 'ALL', '', false, now],
-    ];
-    goalsSheet
-      .getRange(2, 1, starterGoals.length, starterGoals[0].length)
-      .setValues(starterGoals);
-  }
-
-  Logger.log('Starter accounts and goals seeded.');
+  Logger.log(
+    'Budget OS V2 migration complete. Appended ' +
+      addedColumnsCount +
+      ' header columns and ' +
+      addedConfigCount +
+      ' config keys.'
+  );
+  return { addedColumnsCount: addedColumnsCount, addedConfigCount: addedConfigCount };
 }
 
 /**

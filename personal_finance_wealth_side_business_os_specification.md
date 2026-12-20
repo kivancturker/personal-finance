@@ -385,4 +385,99 @@ Antigravity should implement and verify each stage sequentially before starting 
 ## 8. Non-Functional & UX Requirements
 - **3-Second Mobile Logging:** Opening the PWA and logging a routine preset or coffee must take $\le 3$ taps and work with zero network latency.
 - **Mobile-First Design:** Bottom navigation bar, thumb-friendly chips, clean dark/light theme, high-contrast status pills (green = ahead of pace, amber = near cap, red = over cap).
-- **Zero Secrets in Repo:** `API_SECRET`, Apps Script URL, and MCP OAuth tokens must be configured via environment variables (`wrangler secret`) or the PWA's local Settings screen.
+- **Zero Secrets in Repo:** `API_SECRET`, Apps Script URL, and MCP OAuth tokens must be configured via environment variables (`wrangler secret`, gitignored `.dev.vars`) or the PWA's local Settings screen.
+
+---
+
+## 9. V2 Expansion Specification (Implemented)
+
+> **Implementation Note:** All Stage 1–3 deliverables and Section 9 V2 expansions (§§9.1–9.11) are implemented across `packages/shared`, `apps/apps-script`, `apps/pwa`, and `apps/mcp-worker`. Existing Google Sheets can be upgraded non-destructively via **Budget OS → Migrate Sheet Headers (V2 Safe Upgrade)** (`migrateBudgetOSHeaders()`).
+
+### 9.1 Remove Demo Data Banner & Auto-Seeding
+- Completely remove `is_demo_data` tracking, auto-seeding mock data on first visit, and the *"Viewing starter demo data"* banner from the PWA (`seed.ts`, `useBudgetData.ts`, `HomePage.tsx`).
+- Clean empty state launches with a friendly **Start Setup Wizard** or **Pull from Sheet** CTA.
+
+### 9.2 Frontend Privacy Censoring (Eye Toggle)
+- **Default Hidden on Load (`•••••• ₺`):**
+  - Entire **Accounts** page (top summary strip, every account/wallet/card balance, and every income row including Salary & Meal Allowance).
+  - **Salary** and **Meal Allowance** amounts anywhere else they appear (e.g., Home Dashboard cashflow breakdown).
+  - **Wealth** page Net Worth & Investment totals (covered by the global toggle).
+- **Controls:**
+  - Global **Eye Toggle** (*Reveal All / Hide All*) in header / Accounts page.
+  - Per-card / per-row **Eye Toggle** so the user can reveal a single account, salary, or meal allowance independently without exposing everything else.
+
+### 9.3 Multi-Bank Accounts, Physical Cash Wallet & Temporary/Closed Credit Cards
+- **Multiple Banks:** First-class support for multiple banks (e.g., Ziraat Bank cash/card/investments + DenizBank cash/investments + additional credit cards).
+- **Physical Cash Wallet (`physical_cash`):** Add `physical_cash` to `AccountType` (`Cash on Me`) so physical cash payments deduct from pocket cash, ATM withdrawals are `Bank → Cash on Me` transfers, and current pocket cash is always visible.
+- **Archivable Credit Cards / Accounts (`status`):** Add `status: 'active' | 'closed'` on `Accounts` so temporary credit cards can be closed/archived later (hidden from Fast Log & active cards while preserving all historical expenses/receipts).
+- **Subscriptions Bound to Specific Cards/Accounts:** Keep `payment_method` binding on `Recurring`, add full **Edit** support for existing recurring items, and aggregate per-card subscriptions into each card's Statement Forecast.
+
+### 9.4 Credit Card Unpaid Balance Interest & Taksit Linking
+- **Credit Card Interest Fields on `Accounts`:**
+  - `monthly_interest_rate_pct` (number, e.g., `4.25` — nominal monthly revolving rate, editable by user or AI).
+  - `unpaid_statement_balance` (number, optional unpaid portion carried over from the last statement).
+  - Compute and display both nominal monthly interest and **Türkiye effective tax-inclusive interest** (`nominal × 1.30`, accounting for **15% KKDF + 15% BSMV**) on the Card Statement Forecast card.
+- **Taksit Accuracy Across Multiple Credit Cards:**
+  - Bind each `Installment` strictly to a specific Credit Card account (`provider` selector of credit cards + optional BNPL).
+  - Display clearly per card without double-counting: **Current Debt (`Güncel Borç`)**, **This Cycle's Taksit**, and **Remaining Future Taksit Liability**.
+
+### 9.5 Variable Salary Adjustments (Overtime `+` & Vacation/Unpaid Leave Cuts `-`)
+- Keep permanent recurring base salary unchanged while allowing cycle-specific variable adjustments on `Income`:
+  - Add `salary_deduction` to `IncomeType` (or signed adjustment handling):
+    - **Overtime / Bonus (`overtime`):** Add optional `counts_in_safe_to_spend: boolean` (default `false` → boosts Savings/Wealth; `true` → adds to that cycle's Safe-to-Spend).
+    - **Vacation / Unpaid Leave / Cut (`salary_deduction`):** Subtracts from that cycle's net salary and Safe-to-Spend (and from target account balance if recorded as net vs gross, clearly labeled).
+
+### 9.6 Full Historical Spending & Discrepancy Detection
+- **Account Anchor (`balance_as_of_date`):**
+  - Add `balance_as_of_date` (`YYYY-MM-DD`) on `Accounts` (defaults to the date `starting_balance` was set).
+  - Add optional `affects_balance: boolean` (default `true`) on `Expenses` (and `Income`).
+  - Any expense dated **before** `account.balance_as_of_date` OR with `affects_balance === false` (*"Historical / Already in balance"*) is preserved in full spending history, receipt viewer, and analytics, **without** subtracting again from current account balances or reducing current cycle Safe-to-Spend limits.
+- **Smart Discrepancy Detection (Upgraded 1-Tap Balance Check):**
+  - When the user enters their actual bank/wallet balance and a non-zero discrepancy is detected, show the exact difference (`₺X unaccounted`) with **2 choices**:
+    1. **Log Missing Expense / Receipt** (pre-filled with the discrepancy amount and account), OR
+    2. **Quick-Reconcile** (posts a `reconciliation` adjustment).
+  - When discrepancy is `₺0`, display an **Exact Match ✓** confirmation.
+- **Dedicated Expense History & Receipt Viewer:** Searchable & filterable by month, account, tag, mandatory/unnecessary, and merchant.
+
+### 9.7 End-of-Day (EOD) Operations & Detailed Receipt Structure
+- **Receipt Fields on `Expenses`:**
+  - `merchant`: Store/vendor name (e.g., `Migros`, `BİM`, `Getir`, `Starbucks`).
+  - `receipt_items`: Optional JSON array of line items:
+    `{ id, name, qty, unit_price, line_total, is_mandatory, reason, tag }`.
+  - **Mixed Receipt Splitting:** When `receipt_items` is present, domain calculations (`calculateSafeToSpend`, `calculateUnnecessaryMetrics`, tag breakdowns) aggregate mandatory vs. unnecessary totals **per line item**, so a single supermarket receipt accurately splits essentials from impulse snacks! Single-item fast logging remains ≤3 taps.
+  - Clicking any past expense opens a **Receipt Detail Drawer** displaying merchant, payment method, date, itemized breakdown, and mandatory/unnecessary totals.
+- **End-of-Day (EOD) Check-In Flow:**
+  - Dedicated EOD mode to batch-enter today's receipts & cash payments, review today's Mandatory vs. Unnecessary totals against Today's Limit, and run a quick **Cash on Me** / card discrepancy check.
+
+### 9.8 EFT / FAST / Havale Transactions & Saved Contacts (No IBANs)
+- **Transfer Modes in Fast Log:**
+  1. **Between My Own Accounts (`entry_kind: 'transfer'`):** Moves amount from `payment_method` → `target_account` + optional **`transfer_fee`** (₺, e.g., `6.39`) deducted from `payment_method` so balances stay exact.
+  2. **Send to Someone Else (Outgoing EFT / FAST / Havale):** Deducts `amount + transfer_fee` from `payment_method`, records `recipient_name` (`merchant`), `recipient_bank`, `transfer_channel` (`FAST` | `EFT` | `Havale`), and Mandatory/Unnecessary + Reason/Tag.
+  3. **Receive from Someone Else (Incoming EFT / FAST):** Logs an inflow to `target_account` with sender name & bank without altering fixed monthly salary.
+- **Saved Contacts / Recipients (`Config.saved_contacts` — Strictly NO IBANs):**
+  - Schema: `{ id, name, bank_name, relation, default_is_mandatory, default_reason, notes }`.
+  - 1-tap recipient chips in Fast Log EFT/FAST mode + ability to bind regular transfers (e.g., monthly support to Sister) as `Recurring` items so they appear on the Cashflow Calendar & Safe-to-Spend.
+
+### 9.9 Investments: Buy/Sell Commissions, Interactive Chart & Per-Bank Metal Prices
+- **Buy & Sell Commissions + Realized vs. Unrealized P&L:**
+  - Apply `commission_fee` accurately on both `buy` (increases cost basis) and `sell` (reduces net proceeds).
+  - Compute and display **Realized P&L** (from sales) separately from **Unrealized P&L** (open positions).
+- **Interactive Price + Buy/Sell Marker Graph:**
+  - Per-asset SVG/interactive chart on the Wealth page plotting historical `Market_Rates` + transaction unit prices over time, overlaid with **▲ Buy** (green) and **▼ Sell** (red/amber) markers showing qty, price, commission, and realized P&L on hover/tap.
+- **Per-Bank Precious Metal Prices (e.g., Ziraat Bank vs. DenizBank):**
+  - Support bank-specific buy/sell rates (`bank_name`, `gold_buy_try`, `gold_sell_try`, `silver_buy_try`, `silver_sell_try` or `bank_spreads` map in `Config` + optional `bank_name` column on `Market_Rates`).
+  - Fall back automatically to TCMB/spot adjusted by per-bank spread % when direct bank quotes aren't logged; allow both User and AI (via MCP) to save exact bank quotes.
+
+### 9.10 Full AI Visibility (When Permitted) & Provenance Audit Trail (`User` vs `AI`)
+- **Expanded `AI_Visibility` in Settings:**
+  - Add granular toggles: `share_salary`, `share_accounts_and_balances`, `share_credit_cards`, `share_investments` (`NONE` | `PERCENT_ONLY` | `FULL`), `share_business`, `share_receipts`, and `include_private_rows` (default `false` — rows marked `🔒 Private` stay hidden unless explicitly enabled).
+  - Include a convenient **"Permit Full AI Planning Access"** preset button in Settings.
+- **Expanded MCP Tools (`apps/mcp-worker/`):**
+  - Add read tools for accounts/balances, credit cards & interest rates, investments, and receipts (all strictly gated by `AI_Visibility`).
+  - Add write tools allowing AI to update bank credit card interest rates and per-bank precious metal prices (always tagged `updated_by: 'ai'` with `source_note`).
+- **Provenance / Audit Trail (`created_by` & `updated_by`):**
+  - Add `created_by: 'user' | 'ai'` and `updated_by: 'user' | 'ai'` across mutable entities and Google Sheet tabs.
+  - Display a subtle **`You` / `AI`** badge in the UI on AI-created or AI-updated records (interest rates, market rates, inflation, expenses); user edits flip `updated_by` back to `'user'`.
+
+### 9.11 Backwards-Compatible Google Sheets Migration (`Setup.gs`)
+- Add `migrateBudgetOSHeaders()` to `apps/apps-script/Setup.gs` (and to the `Budget OS` custom sheet menu) that safely appends any newly added V2 columns to existing Google Sheet tabs **without deleting or modifying any existing user data rows**.

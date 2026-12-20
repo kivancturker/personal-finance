@@ -79,7 +79,7 @@ export function buildCashflowCalendar(params: {
   const sortedIncome = [...income].sort((a, b) => b.date.localeCompare(a.date));
 
   for (const inc of sortedIncome) {
-    if (!inc.is_recurring) continue;
+    if (!inc.is_recurring || inc.type === 'salary_deduction') continue;
     const streamKey = `${inc.type}:${inc.target_account}:${inc.expected_day}`;
     if (seenIncomeStreams.has(streamKey)) continue;
     seenIncomeStreams.add(streamKey);
@@ -125,7 +125,7 @@ export function buildCashflowCalendar(params: {
   }
 
   for (const acc of accounts) {
-    if (acc.account_type !== 'credit_card') continue;
+    if (acc.account_type !== 'credit_card' || acc.status === 'closed') continue;
     if (acc.statement_day) {
       const nextStmt = getNextDateForDayOfMonth(acc.statement_day, todayIso, daysAhead);
       if (nextStmt) {

@@ -7,7 +7,7 @@ import type {
   MarketRate,
   Recurring,
 } from '@budget-os/shared';
-import { getMealCardAccountNames } from './balances';
+import { doesEntryAffectAccountBalance, getMealCardAccountNames } from './balances';
 import { convertToTry, DEFAULT_MARKET_RATE } from './currency';
 import {
   addMonthsToYearMonth,
@@ -33,6 +33,98 @@ export interface RecurringBreakdown {
   totalActiveMonthly: number;
   whatIfMonthlySavings: number;
   whatIfYearlySavings: number;
+}
+
+export interface ExpenseLineSplit {
+  totalAmount: number;
+  mandatoryAmount: number;
+  unnecessaryAmount: number;
+  unnecessaryReasons: Array<{ reason: string; amount: number }>;
+  tagTotals: Record<string, number>;
+}
+
+/**
+ * Splits an expense into mandatory vs unnecessary amounts.
+ * When `receipt_items` is present (Spec §9.7), aggregates per line item so a mixed
+ * supermarket receipt accurately splits essentials from impulse snacks.
+ */
+export function getExpenseLineSplit(exp: Expense): ExpenseLineSplit {
+  const fee = exp.transfer_fee ?? 0;
+
+  if (exp.receipt_items && exp.receipt_items.length > 0) {
+    let mandatoryAmount = 0;
+    let unnecessaryAmount = 0;
+    const unnecessaryReasons: Array<{ reason: string; amount: number }> = [];
+    const tagTotals: Record<string, number> = {};
+
+    for (const item of exp.receipt_items) {
+      const lineTotal = item.line_total ?? item.qty * item.unit_price;
+      if (item.is_mandatory) {
+        mandatoryAmount += lineTotal;
+      } else {
+        unnecessaryAmount += lineTotal;
+        unnecessaryReasons.push({
+          reason: item.reason?.trim() || exp.reason?.trim() || 'Unspecified',
+          amount: lineTotal,
+        });
+      }
+      const tag = item.tag?.trim().toLowerCase();
+      if (tag) {
+        tagTotals[tag] = (tagTotals[tag] ?? 0) + lineTotal;
+      }
+    }
+
+    if (fee > 0) {
+      if (exp.is_mandatory) mandatoryAmount += fee;
+      else {
+        unnecessaryAmount += fee;
+        unnecessaryReasons.push({ reason: 'Transfer Fee', amount: fee });
+      }
+    }
+
+    const totalAmount = mandatoryAmount + unnecessaryAmount;
+    return {
+      totalAmount,
+      mandatoryAmount,
+      unnecessaryAmount,
+      unnecessaryReasons,
+      tagTotals,
+    };
+  }
+
+  const totalAmount = exp.amount + fee;
+  const mandatoryAmount = exp.is_mandatory ? totalAmount : 0;
+  const unnecessaryAmount = exp.is_mandatory ? 0 : totalAmount;
+  const unnecessaryReasons = exp.is_mandatory
+    ? []
+    : [{ reason: exp.reason?.trim() || 'Unspecified', amount: totalAmount }];
+
+  const tagTotals: Record<string, number> = {};
+  const tags = (exp.tags || '')
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  for (const t of tags) {
+    tagTotals[t] = (tagTotals[t] ?? 0) + totalAmount;
+  }
+
+  return {
+    totalAmount,
+    mandatoryAmount,
+    unnecessaryAmount,
+    unnecessaryReasons,
+    tagTotals,
+  };
+}
+
+export function isHistoricalExpense(
+  exp: Expense,
+  accountByName: Map<string, Account>
+): boolean {
+  if (exp.affects_balance === false) return true;
+  const acc = accountByName.get(exp.payment_method);
+  if (!acc) return false;
+  return !doesEntryAffectAccountBalance(acc, exp.date, exp.affects_balance);
 }
 
 export function calculateMonthlyRecurringBreakdown(
@@ -108,7 +200,10 @@ export function calculateActiveTaksitMonthly(
 export type PaceStatus = 'ahead' | 'warning' | 'over';
 
 export interface SafeToSpendResult {
-  fixedSalary: number;
+  baseSalary: number;
+  overtimeIncludedInBudget: number;
+  salaryDeductions: number;
+  fixedSalary: number; // Net effective salary funding Safe-to-Spend (base + included overtime - deductions)
   salarySource: 'cycle' | 'recurring_fallback' | 'none';
   nonNegotiablesMonthly: number;
   activeSubscriptionsMonthly: number;
@@ -141,9 +236,14 @@ export function resolveGoalAmount(
 }
 
 /**
- * Safe-to-Spend & Daily Pacing (Spec §4.2):
- * FixedSalary excludes overtime & meal_allowance (Pluxee).
- * Variable expenses exclude transfers, reconciliations, Pluxee, and Business entries.
+ * Safe-to-Spend & Daily Pacing (Spec §4.2 + §9.5 + §9.6):
+ * - Base salary comes from cycle `salary` rows (or recurring fallback).
+ * - Variable salary adjustments (§9.5):
+ *   - `overtime` with `counts_in_safe_to_spend === true` adds to cycle Safe-to-Spend;
+ *     default (`false`) boosts Savings/Wealth without inflating daily spending.
+ *   - `salary_deduction` (vacation / unpaid leave / cut) subtracts from cycle net salary.
+ * - Variable expenses exclude transfers, reconciliations, meal cards, Business entries,
+ *   and historical expenses (`affects_balance === false` or dated before `balance_as_of_date`).
  */
 export function calculateSafeToSpend(params: {
   income: Income[];
@@ -170,25 +270,39 @@ export function calculateSafeToSpend(params: {
     whatIfCanceledIds,
   } = params;
 
-  // Fixed salary: only `type === 'salary'` funds Safe-to-Spend (excludes overtime & Pluxee)
   const cycleSalary = income
     .filter((i) => i.type === 'salary' && isDateInCycle(i.date, cycle))
     .reduce((sum, i) => sum + i.amount, 0);
 
-  let fixedSalary = cycleSalary;
+  let baseSalary = cycleSalary;
   let salarySource: SafeToSpendResult['salarySource'] = 'cycle';
 
-  if (fixedSalary === 0) {
+  if (baseSalary === 0) {
     const recurringSalaries = income
       .filter((i) => i.type === 'salary' && i.is_recurring)
       .sort((a, b) => b.date.localeCompare(a.date));
     if (recurringSalaries.length > 0) {
-      fixedSalary = recurringSalaries[0].amount;
+      baseSalary = recurringSalaries[0].amount;
       salarySource = 'recurring_fallback';
     } else {
       salarySource = 'none';
     }
   }
+
+  const overtimeIncludedInBudget = income
+    .filter(
+      (i) =>
+        i.type === 'overtime' &&
+        i.counts_in_safe_to_spend === true &&
+        isDateInCycle(i.date, cycle)
+    )
+    .reduce((sum, i) => sum + i.amount, 0);
+
+  const salaryDeductions = income
+    .filter((i) => i.type === 'salary_deduction' && isDateInCycle(i.date, cycle))
+    .reduce((sum, i) => sum + i.amount, 0);
+
+  const fixedSalary = Math.max(0, baseSalary + overtimeIncludedInBudget - salaryDeductions);
 
   const recurringBreakdown = calculateMonthlyRecurringBreakdown(
     recurring,
@@ -206,22 +320,24 @@ export function calculateSafeToSpend(params: {
     monthlySavingsGoal;
 
   const mealCardAccounts = getMealCardAccountNames(accounts);
+  const accountByName = new Map(accounts.map((a) => [a.account_name, a]));
 
   const cycleCashAndCardExpenses = expenses.filter(
     (e) =>
       e.entry_kind === 'expense' &&
       isDateInCycle(e.date, cycle) &&
-      !mealCardAccounts.has(e.payment_method)
+      !mealCardAccounts.has(e.payment_method) &&
+      !isHistoricalExpense(e, accountByName)
   );
 
   const cycleCashAndCardVariableExpenses = cycleCashAndCardExpenses.reduce(
-    (sum, e) => sum + e.amount,
+    (sum, e) => sum + e.amount + (e.transfer_fee ?? 0),
     0
   );
 
   const todayCashAndCardSpend = cycleCashAndCardExpenses
     .filter((e) => e.date.slice(0, 10) === todayIso.slice(0, 10))
-    .reduce((sum, e) => sum + e.amount, 0);
+    .reduce((sum, e) => sum + e.amount + (e.transfer_fee ?? 0), 0);
 
   const remainingSafeToSpend = safeToSpendMonthly - cycleCashAndCardVariableExpenses;
   const todayLimit = remainingSafeToSpend / Math.max(1, cycle.daysLeft);
@@ -238,6 +354,9 @@ export function calculateSafeToSpend(params: {
   }
 
   return {
+    baseSalary,
+    overtimeIncludedInBudget,
+    salaryDeductions,
     fixedSalary,
     salarySource,
     nonNegotiablesMonthly: recurringBreakdown.nonNegotiablesMonthly,
@@ -277,9 +396,9 @@ export interface UnnecessaryMetrics {
 }
 
 /**
- * Unnecessary Spend & Pluxee Efficiency (Spec §4.3):
- * UnnecessarySpend = sum(Expenses where is_mandatory = FALSE) + sum(ActiveSubscriptions where is_mandatory = FALSE).
- * Includes Pluxee unnecessary expenses so meal-card habits are visible.
+ * Unnecessary Spend & Pluxee Efficiency (Spec §4.3 + §9.7):
+ * Supports mixed receipt line-item splitting (`receipt_items`) and excludes historical
+ * expenses (`affects_balance === false` or before `balance_as_of_date`) from current cap.
  */
 export function calculateUnnecessaryMetrics(params: {
   expenses: Expense[];
@@ -301,6 +420,7 @@ export function calculateUnnecessaryMetrics(params: {
   } = params;
 
   const mealCardAccounts = getMealCardAccountNames(accounts);
+  const accountByName = new Map(accounts.map((a) => [a.account_name, a]));
   const unnecessaryCap = resolveGoalAmount(goals, 'unnecessary_cap', cycle.cycleMonth, 4000);
 
   let variableCashCardUnnecessary = 0;
@@ -314,30 +434,32 @@ export function calculateUnnecessaryMetrics(params: {
   for (const exp of expenses) {
     if (exp.entry_kind !== 'expense') continue;
     if (!isDateInCycle(exp.date, cycle)) continue;
+    if (isHistoricalExpense(exp, accountByName)) continue;
 
+    const split = getExpenseLineSplit(exp);
     const isPluxee = mealCardAccounts.has(exp.payment_method);
+
     if (isPluxee) {
-      pluxeeTotalSpend += exp.amount;
-      if (exp.is_mandatory) {
-        pluxeeMandatorySpend += exp.amount;
-      } else {
-        pluxeeUnnecessarySpend += exp.amount;
-      }
+      pluxeeTotalSpend += split.totalAmount;
+      pluxeeMandatorySpend += split.mandatoryAmount;
+      pluxeeUnnecessarySpend += split.unnecessaryAmount;
     }
 
-    if (!exp.is_mandatory) {
+    if (split.unnecessaryAmount > 0) {
       if (isPluxee) {
-        variablePluxeeUnnecessary += exp.amount;
+        variablePluxeeUnnecessary += split.unnecessaryAmount;
       } else {
-        variableCashCardUnnecessary += exp.amount;
+        variableCashCardUnnecessary += split.unnecessaryAmount;
       }
 
-      const key = exp.reason.trim() || 'Unspecified';
-      const prev = reasonMap.get(key) ?? { amount: 0, count: 0 };
-      reasonMap.set(key, {
-        amount: prev.amount + exp.amount,
-        count: prev.count + 1,
-      });
+      for (const ur of split.unnecessaryReasons) {
+        const key = ur.reason.trim() || 'Unspecified';
+        const prev = reasonMap.get(key) ?? { amount: 0, count: 0 };
+        reasonMap.set(key, {
+          amount: prev.amount + ur.amount,
+          count: prev.count + 1,
+        });
+      }
     }
   }
 

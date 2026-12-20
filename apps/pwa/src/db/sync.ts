@@ -1,6 +1,7 @@
 import {
   DEFAULT_CONFIG,
   type Account,
+  type AIVisibility,
   type AppConfig,
   type BusinessEntry,
   type Expense,
@@ -59,6 +60,8 @@ export async function saveExpense(
   const record: Expense = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.expenses.put(record);
@@ -77,6 +80,9 @@ export async function saveAccount(
   const record: Account = {
     ...input,
     id: input.id ?? newUuid(),
+    status: input.status ?? 'active',
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.accounts.put(record);
@@ -90,10 +96,8 @@ export async function deleteAccount(id: string): Promise<void> {
 }
 
 /**
- * 1-Tap Balance Sync (Spec §5.2):
+ * 1-Tap Balance Sync (Spec §5.2 & §9.6):
  * delta = actual_bank_balance - app_calculated_balance
- * Submits an Expenses upsert with entry_kind: "reconciliation" and amount: Math.abs(delta).
- * Direction is preserved by placing account_name in payment_method (debit) or target_account (credit).
  */
 export async function reconcileAccountBalance(params: {
   accountName: string;
@@ -116,6 +120,7 @@ export async function reconcileAccountBalance(params: {
     reason: '',
     notes: `1-Tap Balance Sync (${isIncrease ? '+' : '-'})`,
     is_private: false,
+    affects_balance: true,
   });
 }
 
@@ -125,6 +130,8 @@ export async function saveIncome(
   const record: Income = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.income.put(record);
@@ -143,6 +150,8 @@ export async function saveRecurring(
   const record: Recurring = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.recurring.put(record);
@@ -161,6 +170,8 @@ export async function saveGoal(
   const record: Goal = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.goals.put(record);
@@ -168,14 +179,14 @@ export async function saveGoal(
   return record;
 }
 
-// ---------- Stage 2 Optimistic Write Helpers ----------
-
 export async function saveInstallment(
   input: Omit<Installment, 'id' | 'updated_at'> & { id?: string }
 ): Promise<Installment> {
   const record: Installment = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.installments.put(record);
@@ -194,6 +205,8 @@ export async function saveInvestment(
   const record: Investment = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.investments.put(record);
@@ -212,6 +225,8 @@ export async function saveBusinessEntry(
   const record: BusinessEntry = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.business.put(record);
@@ -230,6 +245,8 @@ export async function saveWishlistItem(
   const record: WishlistItem = {
     ...input,
     id: input.id ?? newUuid(),
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.wishlist.put(record);
@@ -247,6 +264,8 @@ export async function saveMarketRate(
 ): Promise<MarketRate> {
   const record: MarketRate = {
     ...input,
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.market_rates.put(record);
@@ -260,6 +279,8 @@ export async function saveInflationRow(
   const record: InflationRow = {
     ...input,
     id: input.id ?? `${input.month}_${input.source}`,
+    created_by: input.created_by ?? 'user',
+    updated_by: 'user',
     updated_at: new Date().toISOString(),
   };
   await db.inflation.put(record);
@@ -284,10 +305,21 @@ export async function saveConfigKey<K extends keyof AppConfig>(
 export function buildConfigFromRows(
   rows: Array<{ key: string; value: unknown }> | undefined
 ): AppConfig {
-  const merged: AppConfig = { ...DEFAULT_CONFIG };
+  const merged: AppConfig = {
+    ...DEFAULT_CONFIG,
+    AI_Visibility: { ...DEFAULT_CONFIG.AI_Visibility },
+    saved_contacts: [...(DEFAULT_CONFIG.saved_contacts ?? [])],
+    bank_spreads: { ...(DEFAULT_CONFIG.bank_spreads ?? {}) },
+    bank_metal_quotes: { ...(DEFAULT_CONFIG.bank_metal_quotes ?? {}) },
+  };
   if (!rows) return merged;
   for (const row of rows) {
-    if (row.key in DEFAULT_CONFIG && row.value !== undefined) {
+    if (row.key === 'AI_Visibility' && row.value && typeof row.value === 'object') {
+      merged.AI_Visibility = {
+        ...DEFAULT_CONFIG.AI_Visibility,
+        ...(row.value as Partial<AIVisibility>),
+      };
+    } else if (row.key in DEFAULT_CONFIG && row.value !== undefined) {
       (merged as Record<string, unknown>)[row.key] = row.value;
     }
   }
@@ -428,6 +460,7 @@ export async function pullFromSheet(): Promise<void> {
         if (configRows.length) await db.config.bulkPut(configRows);
       }
 
+      await db.meta.delete('is_demo_data');
       await db.meta.put({ key: 'last_sync_at', value: now });
       await db.meta.put({ key: 'initialized_v1', value: 'true' });
     }

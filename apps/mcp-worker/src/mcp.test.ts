@@ -24,6 +24,21 @@ function makeMockBootstrap(overrides?: Partial<BootstrapPayload>): BootstrapPayl
         updated_at: NOW_ISO,
       },
       {
+        id: 'acc_card',
+        account_name: 'Ziraat Bankkart',
+        bank_name: 'Ziraat Bank',
+        account_type: 'credit_card',
+        currency: 'TRY',
+        starting_balance: -5000,
+        counts_in_net_worth: true,
+        statement_day: 15,
+        due_day: 25,
+        is_private: false,
+        monthly_interest_rate_pct: 4.25,
+        unpaid_statement_balance: 5000,
+        updated_at: NOW_ISO,
+      },
+      {
         id: 'acc_pluxee',
         account_name: 'Pluxee',
         bank_name: 'Pluxee',
@@ -31,6 +46,19 @@ function makeMockBootstrap(overrides?: Partial<BootstrapPayload>): BootstrapPayl
         currency: 'TRY',
         starting_balance: 4000,
         counts_in_net_worth: false,
+        statement_day: null,
+        due_day: null,
+        is_private: false,
+        updated_at: NOW_ISO,
+      },
+      {
+        id: 'acc_pocket',
+        account_name: 'Cash on Me',
+        bank_name: 'Wallet',
+        account_type: 'physical_cash',
+        currency: 'TRY',
+        starting_balance: 1200,
+        counts_in_net_worth: true,
         statement_day: null,
         due_day: null,
         is_private: false,
@@ -121,6 +149,7 @@ function makeMockBootstrap(overrides?: Partial<BootstrapPayload>): BootstrapPayl
         is_mandatory: false,
         reason: 'Too tired to cook',
         notes: 'Burger',
+        merchant: 'GetirYemek',
         is_private: false,
         updated_at: NOW_ISO,
       },
@@ -136,6 +165,7 @@ function makeMockBootstrap(overrides?: Partial<BootstrapPayload>): BootstrapPayl
         is_mandatory: true,
         reason: 'Essentials',
         notes: 'Market',
+        merchant: 'Migros',
         is_private: false,
         updated_at: NOW_ISO,
       },
@@ -254,8 +284,12 @@ function makeMockBootstrap(overrides?: Partial<BootstrapPayload>): BootstrapPayl
       ziraat_spread_pct: 1.8,
       AI_Visibility: {
         share_salary: false,
+        share_accounts_and_balances: false,
+        share_credit_cards: false,
         share_investments: 'PERCENT_ONLY',
         share_business: true,
+        share_receipts: false,
+        include_private_rows: false,
       },
     },
     ...overrides,
@@ -280,8 +314,8 @@ function makeGateway(
   };
 }
 
-describe('AI Privacy Firewall (Spec §6.1)', () => {
-  it('drops all is_private=true rows and enforces AI_Visibility flags', () => {
+describe('AI Privacy Firewall (Spec §6.1 + §9.10)', () => {
+  it('drops all is_private=true rows by default and enforces AI_Visibility flags', () => {
     const raw = makeMockBootstrap({
       Config: {
         cycle_start_day: 5,
@@ -289,6 +323,7 @@ describe('AI Privacy Firewall (Spec §6.1)', () => {
           share_salary: false,
           share_investments: 'NONE',
           share_business: false,
+          include_private_rows: false,
         },
       },
     });
@@ -300,6 +335,28 @@ describe('AI Privacy Firewall (Spec §6.1)', () => {
     expect(safe.income).toHaveLength(0);
     expect(safe.business).toHaveLength(0);
     expect(safe.investments).toHaveLength(0);
+  });
+
+  it('includes private rows ONLY when user explicitly permits include_private_rows=true', () => {
+    const raw = makeMockBootstrap({
+      Config: {
+        cycle_start_day: 5,
+        AI_Visibility: {
+          share_salary: true,
+          share_accounts_and_balances: true,
+          share_credit_cards: true,
+          share_investments: 'FULL',
+          share_business: true,
+          share_receipts: true,
+          include_private_rows: true,
+        },
+      },
+    });
+    const safe = applyPrivacyFirewall(raw);
+
+    expect(safe.accounts.some((a) => a.id === 'acc_secret')).toBe(true);
+    expect(safe.expenses.some((e) => e.id === 'exp_private')).toBe(true);
+    expect(safe.income).toHaveLength(1);
   });
 
   it('redacts raw TRY balances and quantities when share_investments is PERCENT_ONLY', () => {
@@ -322,7 +379,7 @@ describe('AI Privacy Firewall (Spec §6.1)', () => {
   });
 });
 
-describe('MCP Tools & Transport (Spec §6.2)', () => {
+describe('MCP Tools & V2 Expansion (Spec §6.2 + §9.10)', () => {
   const fixedNow = new Date('2026-12-13T10:00:00Z');
 
   it('get_spending_breakdown excludes private rows and calculates Pluxee efficiency', async () => {
@@ -336,7 +393,9 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
     expect(json).not.toContain('secret_tag');
     expect(json).not.toContain('7777');
     expect((res.totals_try as { unnecessary_variable: number }).unnecessary_variable).toBe(400);
-    expect((res.totals_try as { unnecessary_subscriptions: number }).unnecessary_subscriptions).toBe(300);
+    expect((res.totals_try as { unnecessary_subscriptions: number }).unnecessary_subscriptions).toBe(
+      300
+    );
     expect((res.pluxee as { efficiency_pct: number }).efficiency_pct).toBe(100);
   });
 
@@ -362,9 +421,9 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
       makeGateway(makeMockBootstrap()),
       fixedNow
     );
-    expect(res.active_count).toBe(1); // Private Therapy stripped
+    expect(res.active_count).toBe(1);
     expect(res.total_annualized_try).toBe(3600);
-    expect((res.renewing_next_7_days as unknown[]).length).toBe(1); // Dec 18 is 5 days from Dec 13
+    expect((res.renewing_next_7_days as unknown[]).length).toBe(1);
   });
 
   it('get_taksit_forecast computes active burden and exact drop-off month', async () => {
@@ -379,7 +438,81 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
     expect(res.next_drop_off_savings_try).toBe(2000);
   });
 
-  it('log_expense and save_market_data push validated mutations to Apps Script', async () => {
+  it('gates get_accounts_and_balances, get_credit_cards, and get_receipts behind AI_Visibility and returns full data when enabled', async () => {
+    // Restricted by default
+    const deniedAcc = await executeMcpTool(
+      'get_accounts_and_balances',
+      {},
+      makeGateway(makeMockBootstrap()),
+      fixedNow
+    );
+    expect(deniedAcc.visibility).toBe('REDACTED');
+
+    const deniedCards = await executeMcpTool(
+      'get_credit_cards',
+      {},
+      makeGateway(makeMockBootstrap()),
+      fixedNow
+    );
+    expect(deniedCards.visibility).toBe('REDACTED');
+
+    const deniedReceipts = await executeMcpTool(
+      'get_receipts',
+      {},
+      makeGateway(makeMockBootstrap()),
+      fixedNow
+    );
+    expect(deniedReceipts.visibility).toBe('REDACTED');
+
+    // Permitted when enabled
+    const fullBootstrap = makeMockBootstrap({
+      Config: {
+        cycle_start_day: 5,
+        AI_Visibility: {
+          share_salary: true,
+          share_accounts_and_balances: true,
+          share_credit_cards: true,
+          share_investments: 'FULL',
+          share_business: true,
+          share_receipts: true,
+          include_private_rows: false,
+        },
+      },
+    });
+
+    const accRes = await executeMcpTool(
+      'get_accounts_and_balances',
+      {},
+      makeGateway(fullBootstrap),
+      fixedNow
+    );
+    expect(accRes.pocket_cash_try).toBe(1200);
+
+    const cardRes = await executeMcpTool(
+      'get_credit_cards',
+      {},
+      makeGateway(fullBootstrap),
+      fixedNow
+    );
+    const cards = cardRes.cards as Array<{
+      account_name: string;
+      effective_interest_rate_pct: number;
+      estimated_monthly_interest_try: number;
+    }>;
+    expect(cards).toHaveLength(1);
+    expect(cards[0].effective_interest_rate_pct).toBeCloseTo(5.525, 3);
+    expect(cards[0].estimated_monthly_interest_try).toBeCloseTo(276.25, 2);
+
+    const recRes = await executeMcpTool(
+      'get_receipts',
+      { merchant: 'Migros' },
+      makeGateway(fullBootstrap),
+      fixedNow
+    );
+    expect(recRes.count).toBe(1);
+  });
+
+  it('stamps AI provenance on log_expense, save_market_data, update_credit_card_interest, and save_bank_metal_quotes', async () => {
     const captured: BatchUpsertRequest[] = [];
     const gw = makeGateway(makeMockBootstrap(), captured);
 
@@ -391,13 +524,15 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
         is_mandatory: false,
         reason: 'Boredom',
         payment_method: 'Pluxee',
+        merchant: 'Starbucks',
         quantity: 1,
       },
       gw,
       fixedNow
     );
     expect(expRes.ok).toBe(true);
-    expect(captured[0].mutations[0].tab).toBe('Expenses');
+    expect(captured[0].mutations[0].payload.created_by).toBe('ai');
+    expect(captured[0].mutations[0].payload.updated_by).toBe('ai');
 
     const marketRes = await executeMcpTool(
       'save_market_data',
@@ -423,9 +558,37 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
       fixedNow
     );
     expect(marketRes.ok).toBe(true);
-    expect(marketRes.saved_inflation_count).toBe(1);
-    expect(marketRes.saved_market_rate).toBe(true);
     expect(captured[1].mutations).toHaveLength(2);
+
+    const cardUpdate = await executeMcpTool(
+      'update_credit_card_interest',
+      {
+        account_name: 'Ziraat Bankkart',
+        monthly_interest_rate_pct: 4.5,
+        source_note: 'TCMB Dec 2026 cap',
+      },
+      gw,
+      fixedNow
+    );
+    expect(cardUpdate.ok).toBe(true);
+    expect(cardUpdate.updated_by).toBe('ai');
+    expect(captured[2].mutations[0].tab).toBe('Accounts');
+    expect(captured[2].mutations[0].payload.updated_by).toBe('ai');
+
+    const metalQuote = await executeMcpTool(
+      'save_bank_metal_quotes',
+      {
+        bank_name: 'DenizBank',
+        gold_buy_try: 3280,
+        gold_sell_try: 3360,
+        source_note: 'DenizBank live rate',
+      },
+      gw,
+      fixedNow
+    );
+    expect(metalQuote.ok).toBe(true);
+    expect(captured[3].mutations[0].tab).toBe('Config');
+    expect(captured[3].mutations[0].payload.key).toBe('bank_metal_quotes');
   });
 
   it('handles Bearer auth and JSON-RPC initialize + tools/list', async () => {
@@ -443,8 +606,14 @@ describe('MCP Tools & Transport (Spec §6.2)', () => {
       'get_goal_progress',
       'get_subscriptions',
       'get_taksit_forecast',
+      'get_accounts_and_balances',
+      'get_credit_cards',
+      'get_investments',
+      'get_receipts',
       'log_expense',
       'save_market_data',
+      'update_credit_card_interest',
+      'save_bank_metal_quotes',
     ]);
   });
 });

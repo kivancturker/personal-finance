@@ -1,5 +1,6 @@
 import type {
   Account,
+  BankMetalQuote,
   Expense,
   Goal,
   Installment,
@@ -8,7 +9,7 @@ import type {
   MarketRate,
   Recurring,
 } from '@budget-os/shared';
-import type { AccountBalance } from './balances';
+import { isAccountActive, type AccountBalance } from './balances';
 import { resolveGoalAmount } from './budget';
 import { convertToTry, DEFAULT_MARKET_RATE } from './currency';
 import {
@@ -19,7 +20,10 @@ import {
   parseIsoDate,
 } from './cycle';
 
-// ---------- Investments & Ziraat Buyback Spread (Spec §4.5) ----------
+// Türkiye credit card revolving interest tax multiplier: 15% KKDF + 15% BSMV = ×1.30
+export const TR_CARD_TAX_MULTIPLIER = 1.3;
+
+// ---------- Investments, Buy/Sell Commissions & Per-Bank Metal Prices (Spec §4.5 + §9.9) ----------
 
 export const INVESTMENT_ASSET_LABELS: Record<InvestmentAsset, string> = {
   gold_gram: 'Gold (Gram)',
@@ -51,32 +55,70 @@ export function getSpotUnitPriceTry(
 }
 
 /**
- * Effective Buyback Unit Price (Spec §4.5):
- * If Market_Rates.rate_type === 'ziraat_buy', use directly;
- * otherwise apply spot_price * (1 - ziraat_spread_pct / 100).
+ * Effective Buyback Unit Price (Spec §4.5 + §9.9):
+ * 1. If a bank-specific direct quote exists for gold/silver (`bankMetalQuotes[bankName]`), use its `*_buy_try`.
+ * 2. Else if `Market_Rates.rate_type === 'ziraat_buy'` (or matching `'bank_quote'`), use directly.
+ * 3. Otherwise apply `spot_price * (1 - spreadPct / 100)` using per-bank spread from `bankSpreads` or `ziraatSpreadPct`.
  */
 export function getEffectiveBuybackPrice(
   asset: InvestmentAsset,
   latestRate: MarketRate = DEFAULT_MARKET_RATE,
   ziraatSpreadPct = 1.8,
-  fallbackUnitPrice = 0
+  fallbackUnitPrice = 0,
+  options?: {
+    bankName?: string;
+    bankSpreads?: Record<string, number>;
+    bankMetalQuotes?: Record<string, BankMetalQuote>;
+  }
 ): number {
+  const bankName = options?.bankName?.trim();
+  const bankQuote = bankName ? options?.bankMetalQuotes?.[bankName] : undefined;
+
+  if (bankQuote) {
+    if (asset === 'gold_gram' && bankQuote.gold_buy_try && bankQuote.gold_buy_try > 0) {
+      return bankQuote.gold_buy_try;
+    }
+    if (asset === 'silver_gram' && bankQuote.silver_buy_try && bankQuote.silver_buy_try > 0) {
+      return bankQuote.silver_buy_try;
+    }
+  }
+
   const spot = getSpotUnitPriceTry(asset, latestRate, fallbackUnitPrice);
   if (asset === 'fund' || asset === 'stock') return spot;
   if (latestRate.rate_type === 'ziraat_buy') return spot;
-  return spot * (1 - ziraatSpreadPct / 100);
+  if (
+    latestRate.rate_type === 'bank_quote' &&
+    (!bankName || !latestRate.bank_name || latestRate.bank_name === bankName)
+  ) {
+    if (asset === 'gold_gram' && latestRate.gold_buy_try && latestRate.gold_buy_try > 0) {
+      return latestRate.gold_buy_try;
+    }
+    if (asset === 'silver_gram' && latestRate.silver_buy_try && latestRate.silver_buy_try > 0) {
+      return latestRate.silver_buy_try;
+    }
+    return spot;
+  }
+
+  const effectiveSpread =
+    bankName && options?.bankSpreads && options.bankSpreads[bankName] !== undefined
+      ? options.bankSpreads[bankName]
+      : ziraatSpreadPct;
+
+  return spot * (1 - effectiveSpread / 100);
 }
 
 export interface InvestmentPosition {
   asset: InvestmentAsset;
   label: string;
+  bank: string; // Primary bank holding this asset (or comma-joined if multiple)
   quantity: number;
-  totalPrincipalPaid: number; // includes commissions for remaining quantity
-  totalCommissions: number;
+  totalPrincipalPaid: number; // includes buy commissions for remaining quantity
+  totalCommissions: number; // buy + sell commissions for this asset
   breakEvenUnitPrice: number;
   effectiveBuybackUnitPrice: number;
   currentMarketValue: number;
-  nominalPnL: number;
+  nominalPnL: number; // Unrealized P&L on open quantity
+  realizedPnL: number; // Realized P&L from closed sales (net of sell commissions)
   nominalReturnPct: number;
   earliestBuyDate: string;
 }
@@ -86,14 +128,20 @@ export interface PortfolioSummary {
   totalPrincipalPaid: number;
   totalCommissions: number;
   totalMarketValue: number;
-  totalNominalPnL: number;
+  totalNominalPnL: number; // Total Unrealized P&L
+  totalRealizedPnL: number; // Total Realized P&L (including fully closed assets)
   totalNominalReturnPct: number;
+  realizedPnLByTxId: Record<string, number>;
 }
 
 export function calculatePortfolioSummary(
   investments: Investment[],
   latestRate: MarketRate = DEFAULT_MARKET_RATE,
-  ziraatSpreadPct = 1.8
+  ziraatSpreadPct = 1.8,
+  bankOptions?: {
+    bankSpreads?: Record<string, number>;
+    bankMetalQuotes?: Record<string, BankMetalQuote>;
+  }
 ): PortfolioSummary {
   const sorted = [...investments].sort((a, b) => a.date.localeCompare(b.date));
   const accMap = new Map<
@@ -102,32 +150,60 @@ export function calculatePortfolioSummary(
       quantity: number;
       principal: number;
       commissions: number;
+      realizedPnL: number;
       lastUnitPrice: number;
       earliestBuyDate: string;
+      banks: Map<string, number>;
     }
   >();
 
+  const realizedPnLByTxId: Record<string, number> = {};
+  let totalRealizedPnL = 0;
+  let totalAllCommissions = 0;
+
   for (const tx of sorted) {
+    const bankName = tx.bank?.trim() || 'Ziraat Bank';
     const entry = accMap.get(tx.asset) ?? {
       quantity: 0,
       principal: 0,
       commissions: 0,
+      realizedPnL: 0,
       lastUnitPrice: tx.unit_price,
       earliestBuyDate: tx.date,
+      banks: new Map<string, number>(),
     };
 
     entry.lastUnitPrice = tx.unit_price;
+    const comm = tx.commission_fee ?? 0;
+    entry.commissions += comm;
+    totalAllCommissions += comm;
 
     if (tx.action === 'buy') {
-      if (entry.quantity === 0) entry.earliestBuyDate = tx.date;
+      if (entry.quantity <= 0.000001) entry.earliestBuyDate = tx.date;
+      const buyCost = tx.total_paid > 0 ? tx.total_paid : tx.quantity * tx.unit_price + comm;
       entry.quantity += tx.quantity;
-      entry.principal += tx.total_paid;
-      entry.commissions += tx.commission_fee;
-    } else if (tx.action === 'sell' && entry.quantity > 0) {
-      const sellQty = Math.min(entry.quantity, tx.quantity);
-      const ratio = (entry.quantity - sellQty) / entry.quantity;
-      entry.quantity -= sellQty;
-      entry.principal *= ratio;
+      entry.principal += buyCost;
+      entry.banks.set(bankName, (entry.banks.get(bankName) ?? 0) + tx.quantity);
+    } else if (tx.action === 'sell') {
+      const sellQty = entry.quantity > 0 ? Math.min(entry.quantity, tx.quantity) : 0;
+      const avgUnitCost = entry.quantity > 0 ? entry.principal / entry.quantity : 0;
+      const costBasisSold = avgUnitCost * sellQty;
+      // Net sell proceeds subtract sell commission
+      const grossProceeds = tx.quantity * tx.unit_price;
+      const netProceeds = Math.max(0, grossProceeds - comm);
+      const txRealized = netProceeds - costBasisSold;
+
+      entry.realizedPnL += txRealized;
+      totalRealizedPnL += txRealized;
+      realizedPnLByTxId[tx.id] = Math.round(txRealized * 100) / 100;
+
+      if (entry.quantity > 0) {
+        const remainingQty = Math.max(0, entry.quantity - sellQty);
+        entry.principal = Math.max(0, entry.principal - costBasisSold);
+        entry.quantity = remainingQty;
+        const prevBankQty = entry.banks.get(bankName) ?? 0;
+        entry.banks.set(bankName, Math.max(0, prevBankQty - sellQty));
+      }
     }
 
     accMap.set(tx.asset, entry);
@@ -135,18 +211,47 @@ export function calculatePortfolioSummary(
 
   const positions: InvestmentPosition[] = [];
   let totalPrincipalPaid = 0;
-  let totalCommissions = 0;
   let totalMarketValue = 0;
 
   for (const [asset, st] of accMap.entries()) {
     if (st.quantity <= 0.000001) continue;
-    const effectiveBuybackUnitPrice = getEffectiveBuybackPrice(
-      asset,
-      latestRate,
-      ziraatSpreadPct,
-      st.lastUnitPrice
-    );
-    const currentMarketValue = st.quantity * effectiveBuybackUnitPrice;
+
+    // Weight market value across banks if held at multiple banks (e.g. Ziraat + DenizBank)
+    const activeBanks = Array.from(st.banks.entries()).filter(([, q]) => q > 0.000001);
+    let currentMarketValue = 0;
+    let primaryBank = 'Ziraat Bank';
+
+    if (activeBanks.length > 0) {
+      activeBanks.sort((a, b) => b[1] - a[1]);
+      primaryBank = activeBanks.map(([b]) => b).join(', ');
+      const bankQtySum = activeBanks.reduce((s, [, q]) => s + q, 0);
+      for (const [bName, bQty] of activeBanks) {
+        const scaledQty = bankQtySum > 0 ? (bQty / bankQtySum) * st.quantity : 0;
+        const bPrice = getEffectiveBuybackPrice(
+          asset,
+          latestRate,
+          ziraatSpreadPct,
+          st.lastUnitPrice,
+          {
+            bankName: bName,
+            bankSpreads: bankOptions?.bankSpreads,
+            bankMetalQuotes: bankOptions?.bankMetalQuotes,
+          }
+        );
+        currentMarketValue += scaledQty * bPrice;
+      }
+    } else {
+      const price = getEffectiveBuybackPrice(
+        asset,
+        latestRate,
+        ziraatSpreadPct,
+        st.lastUnitPrice,
+        bankOptions
+      );
+      currentMarketValue = st.quantity * price;
+    }
+
+    const effectiveBuybackUnitPrice = currentMarketValue / st.quantity;
     const breakEvenUnitPrice = st.principal / st.quantity;
     const nominalPnL = currentMarketValue - st.principal;
     const nominalReturnPct =
@@ -155,6 +260,7 @@ export function calculatePortfolioSummary(
     positions.push({
       asset,
       label: INVESTMENT_ASSET_LABELS[asset],
+      bank: primaryBank,
       quantity: Math.round(st.quantity * 10000) / 10000,
       totalPrincipalPaid: st.principal,
       totalCommissions: st.commissions,
@@ -162,12 +268,12 @@ export function calculatePortfolioSummary(
       effectiveBuybackUnitPrice,
       currentMarketValue,
       nominalPnL,
+      realizedPnL: st.realizedPnL,
       nominalReturnPct,
       earliestBuyDate: st.earliestBuyDate,
     });
 
     totalPrincipalPaid += st.principal;
-    totalCommissions += st.commissions;
     totalMarketValue += currentMarketValue;
   }
 
@@ -180,10 +286,12 @@ export function calculatePortfolioSummary(
   return {
     positions,
     totalPrincipalPaid,
-    totalCommissions,
+    totalCommissions: totalAllCommissions,
     totalMarketValue,
     totalNominalPnL,
+    totalRealizedPnL,
     totalNominalReturnPct,
+    realizedPnLByTxId,
   };
 }
 
@@ -231,7 +339,6 @@ export function calculateTaksitSummary(
     let isCompleted = false;
 
     if (diffFromStart < 0) {
-      // Future start
       monthsElapsed = 0;
       remainingMonths = inst.total_months;
     } else if (diffFromStart >= inst.total_months) {
@@ -272,7 +379,6 @@ export function calculateTaksitSummary(
     0
   );
 
-  // Build 6-month forecast & find exact drop-off month
   const forecast6Months: TaksitForecastPoint[] = [];
   let prevBurden = monthlyBurden;
 
@@ -294,7 +400,6 @@ export function calculateTaksitSummary(
     prevBurden = burden;
   }
 
-  // Search up to 24 months ahead for the first month where burden drops
   let nextDropOffMonth: string | null = null;
   let nextDropOffAmount = 0;
   let monthsUntilNextDrop: number | null = null;
@@ -331,25 +436,23 @@ export function calculateTaksitSummary(
   };
 }
 
-// ---------- Net Worth & ₺100,000 Milestone (Spec §4.4) ----------
+// ---------- Net Worth & ₺100,000 Milestone (Spec §4.4 + §9.3) ----------
 
 export interface NetWorthSummary {
   cashBalances: number;
+  physicalCashBalance: number;
   unitemizedInvestmentAccounts: number;
   ledgerInvestmentMarketValue: number;
   totalInvestmentMarketValue: number;
   totalCardDebt: number;
   remainingTaksitLiability: number;
   marketNetWorth: number;
-  // Contribution View components
   startingNetWorth: number;
   cumulativeCashSaved: number;
   totalInvestmentPrincipal: number;
   contributionNetWorth: number;
-  // Secondary purchasing-power readouts
   netWorthInGoldGrams: number;
   netWorthInUsd: number;
-  // Milestone progress
   milestoneTarget: number;
   milestoneProgressPct: number;
   remainingToMilestone: number;
@@ -375,8 +478,15 @@ export function calculateNetWorth(params: {
 
   const included = accountBalances.filter((b) => b.account.counts_in_net_worth);
 
+  const physicalCashBalance = included
+    .filter((b) => b.account.account_type === 'physical_cash')
+    .reduce((sum, b) => sum + b.calculatedBalance, 0);
+
   const cashBalances = included
-    .filter((b) => b.account.account_type === 'cash')
+    .filter(
+      (b) =>
+        b.account.account_type === 'cash' || b.account.account_type === 'physical_cash'
+    )
     .reduce((sum, b) => sum + b.calculatedBalance, 0);
 
   const unitemizedInvestmentAccounts = included
@@ -406,9 +516,13 @@ export function calculateNetWorth(params: {
     0
   );
 
-  // Cumulative cash delta across cash + credit card accounts since Day-0 baseline
   const cumulativeCashSaved = included
-    .filter((b) => b.account.account_type === 'cash' || b.account.account_type === 'credit_card')
+    .filter(
+      (b) =>
+        b.account.account_type === 'cash' ||
+        b.account.account_type === 'physical_cash' ||
+        b.account.account_type === 'credit_card'
+    )
     .reduce((sum, b) => sum + b.deltaFromStart, 0);
 
   const contributionNetWorth =
@@ -449,6 +563,7 @@ export function calculateNetWorth(params: {
 
   return {
     cashBalances,
+    physicalCashBalance,
     unitemizedInvestmentAccounts,
     ledgerInvestmentMarketValue: portfolio.totalMarketValue,
     totalInvestmentMarketValue,
@@ -468,7 +583,7 @@ export function calculateNetWorth(params: {
   };
 }
 
-// ---------- Credit Card (Ziraat Bankkart) Statement Forecast ----------
+// ---------- Multi-Card Statement Forecast & Revolving Interest (Spec §9.4) ----------
 
 export interface CardStatementForecast {
   account: Account;
@@ -479,7 +594,35 @@ export interface CardStatementForecast {
   unbilledExpensesInWindow: number;
   recurringOnCardMonthly: number;
   activeTaksitOnCardMonthly: number;
+  remainingFutureTaksitOnCard: number;
+  // Revolving interest (Türkiye 15% KKDF + 15% BSMV = ×1.30)
+  monthlyInterestRatePct: number;
+  effectiveMonthlyInterestRatePct: number;
+  unpaidStatementBalance: number;
+  nominalMonthlyInterest: number;
+  effectiveMonthlyInterest: number;
   forecastedStatementTotal: number;
+}
+
+export function calculateCardRevolvingInterest(
+  unpaidStatementBalance: number,
+  monthlyInterestRatePct: number
+): {
+  effectiveRatePct: number;
+  nominalMonthlyInterest: number;
+  effectiveMonthlyInterest: number;
+} {
+  const unpaid = Math.max(0, unpaidStatementBalance || 0);
+  const rate = Math.max(0, monthlyInterestRatePct || 0);
+  const nominalMonthlyInterest = Math.round(unpaid * (rate / 100) * 100) / 100;
+  const effectiveMonthlyInterest =
+    Math.round(nominalMonthlyInterest * TR_CARD_TAX_MULTIPLIER * 100) / 100;
+  const effectiveRatePct = Math.round(rate * TR_CARD_TAX_MULTIPLIER * 1000) / 1000;
+  return {
+    effectiveRatePct,
+    nominalMonthlyInterest,
+    effectiveMonthlyInterest,
+  };
 }
 
 function getCardDates(
@@ -555,7 +698,9 @@ export function calculateCardStatementForecasts(params: {
   } = params;
 
   return accountBalances
-    .filter((b) => b.account.account_type === 'credit_card')
+    .filter(
+      (b) => b.account.account_type === 'credit_card' && isAccountActive(b.account)
+    )
     .map((b) => {
       const card = b.account;
       const statementDay = card.statement_day ?? 15;
@@ -570,11 +715,12 @@ export function calculateCardStatementForecasts(params: {
         .filter(
           (e) =>
             e.entry_kind === 'expense' &&
+            e.affects_balance !== false &&
             e.payment_method === card.account_name &&
             e.date >= windowStart &&
             e.date <= nextStatement
         )
-        .reduce((sum, e) => sum + e.amount, 0);
+        .reduce((sum, e) => sum + e.amount + (e.transfer_fee ?? 0), 0);
 
       const recurringOnCardMonthly = recurring
         .filter(
@@ -586,25 +732,35 @@ export function calculateCardStatementForecasts(params: {
           return sum + (r.billing_cycle === 'yearly' ? tryVal / 12 : tryVal);
         }, 0);
 
-      const activeTaksitOnCardMonthly = installments
-        .filter((inst) => {
-          if (inst.provider !== card.account_name) return false;
-          const endM = addMonthsToYearMonth(
-            inst.start_month,
-            inst.total_months - 1
-          );
-          return (
-            compareYearMonth(currentCycleMonth, inst.start_month) >= 0 &&
-            compareYearMonth(currentCycleMonth, endM) <= 0
-          );
-        })
-        .reduce((sum, inst) => sum + inst.monthly_amount, 0);
+      let activeTaksitOnCardMonthly = 0;
+      let remainingFutureTaksitOnCard = 0;
+
+      for (const inst of installments) {
+        if (inst.provider !== card.account_name) continue;
+        const diff = compareYearMonth(currentCycleMonth, inst.start_month);
+        if (diff >= inst.total_months) continue;
+        const isActiveThisCycle = diff >= 0 && diff < inst.total_months;
+        const remainingMonths = diff < 0 ? inst.total_months : inst.total_months - diff;
+        if (isActiveThisCycle) {
+          activeTaksitOnCardMonthly += inst.monthly_amount;
+        }
+        remainingFutureTaksitOnCard += remainingMonths * inst.monthly_amount;
+      }
+
+      const monthlyInterestRatePct = card.monthly_interest_rate_pct ?? 0;
+      const unpaidStatementBalance = card.unpaid_statement_balance ?? 0;
+      const {
+        effectiveRatePct,
+        nominalMonthlyInterest,
+        effectiveMonthlyInterest,
+      } = calculateCardRevolvingInterest(unpaidStatementBalance, monthlyInterestRatePct);
 
       const currentDebt = Math.abs(Math.min(0, b.calculatedBalance));
-      const forecastedStatementTotal = Math.max(
-        currentDebt,
-        unbilledExpensesInWindow + recurringOnCardMonthly + activeTaksitOnCardMonthly
-      );
+      const forecastedStatementTotal =
+        Math.max(
+          currentDebt,
+          unbilledExpensesInWindow + recurringOnCardMonthly + activeTaksitOnCardMonthly
+        ) + effectiveMonthlyInterest;
 
       return {
         account: card,
@@ -615,6 +771,12 @@ export function calculateCardStatementForecasts(params: {
         unbilledExpensesInWindow,
         recurringOnCardMonthly,
         activeTaksitOnCardMonthly,
+        remainingFutureTaksitOnCard,
+        monthlyInterestRatePct,
+        effectiveMonthlyInterestRatePct: effectiveRatePct,
+        unpaidStatementBalance,
+        nominalMonthlyInterest,
+        effectiveMonthlyInterest,
         forecastedStatementTotal,
       };
     });

@@ -3,13 +3,20 @@ import { z } from 'zod';
 export const CurrencySchema = z.enum(['TRY', 'USD', 'EUR']);
 export type Currency = z.infer<typeof CurrencySchema>;
 
+export const ProvenanceActorSchema = z.enum(['user', 'ai']);
+export type ProvenanceActor = z.infer<typeof ProvenanceActorSchema>;
+
 export const AccountTypeSchema = z.enum([
   'cash',
+  'physical_cash',
   'investment',
   'credit_card',
   'meal_card',
 ]);
 export type AccountType = z.infer<typeof AccountTypeSchema>;
+
+export const AccountStatusSchema = z.enum(['active', 'closed']);
+export type AccountStatus = z.infer<typeof AccountStatusSchema>;
 
 export const AccountSchema = z.object({
   id: z.string().min(1),
@@ -23,12 +30,21 @@ export const AccountSchema = z.object({
   due_day: z.number().int().min(1).max(31).nullable().default(null),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields (optional for backwards compatibility with V1 rows)
+  status: AccountStatusSchema.optional(),
+  balance_as_of_date: z.string().optional(),
+  monthly_interest_rate_pct: z.number().nonnegative().optional(),
+  unpaid_statement_balance: z.number().nonnegative().optional(),
+  source_note: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Account = z.infer<typeof AccountSchema>;
 
 export const IncomeTypeSchema = z.enum([
   'salary',
   'overtime',
+  'salary_deduction',
   'meal_allowance',
   'other_personal',
 ]);
@@ -45,6 +61,13 @@ export const IncomeSchema = z.object({
   notes: z.string().default(''),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  counts_in_safe_to_spend: z.boolean().optional(),
+  affects_balance: z.boolean().optional(),
+  sender_name: z.string().optional(),
+  sender_bank: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Income = z.infer<typeof IncomeSchema>;
 
@@ -70,11 +93,29 @@ export const RecurringSchema = z.object({
   status: RecurringStatusSchema.default('active'),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Recurring = z.infer<typeof RecurringSchema>;
 
 export const EntryKindSchema = z.enum(['expense', 'transfer', 'reconciliation']);
 export type EntryKind = z.infer<typeof EntryKindSchema>;
+
+export const TransferChannelSchema = z.enum(['', 'FAST', 'EFT', 'Havale']);
+export type TransferChannel = z.infer<typeof TransferChannelSchema>;
+
+export const ReceiptItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  qty: z.number().positive().default(1),
+  unit_price: z.number().nonnegative(),
+  line_total: z.number().nonnegative(),
+  is_mandatory: z.boolean().default(true),
+  reason: z.string().default(''),
+  tag: z.string().default(''),
+});
+export type ReceiptItem = z.infer<typeof ReceiptItemSchema>;
 
 export const ExpenseSchema = z.object({
   id: z.string().min(1),
@@ -90,6 +131,15 @@ export const ExpenseSchema = z.object({
   notes: z.string().default(''),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  merchant: z.string().optional(),
+  recipient_bank: z.string().optional(),
+  transfer_channel: TransferChannelSchema.optional(),
+  transfer_fee: z.number().nonnegative().optional(),
+  affects_balance: z.boolean().optional(),
+  receipt_items: z.array(ReceiptItemSchema).optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Expense = z.infer<typeof ExpenseSchema>;
 
@@ -105,6 +155,9 @@ export const InstallmentSchema = z.object({
   reason: z.string().default(''),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Installment = z.infer<typeof InstallmentSchema>;
 
@@ -124,6 +177,9 @@ export const BusinessEntrySchema = z.object({
   notes: z.string().default(''),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type BusinessEntry = z.infer<typeof BusinessEntrySchema>;
 
@@ -152,6 +208,9 @@ export const InvestmentSchema = z.object({
   bank: z.string().default('Ziraat Bank'),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Investment = z.infer<typeof InvestmentSchema>;
 
@@ -173,6 +232,9 @@ export const GoalSchema = z.object({
   deadline: z.string().default(''),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type Goal = z.infer<typeof GoalSchema>;
 
@@ -195,10 +257,13 @@ export const WishlistItemSchema = z.object({
   status: WishlistStatusSchema.default('watching'),
   is_private: z.boolean().default(false),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type WishlistItem = z.infer<typeof WishlistItemSchema>;
 
-export const RateTypeSchema = z.enum(['ziraat_buy', 'tcmb', 'spot']);
+export const RateTypeSchema = z.enum(['ziraat_buy', 'bank_quote', 'tcmb', 'spot']);
 export type RateType = z.infer<typeof RateTypeSchema>;
 
 export const MarketRateSchema = z.object({
@@ -209,8 +274,31 @@ export const MarketRateSchema = z.object({
   silver_gram_try: z.number().positive(),
   rate_type: RateTypeSchema.default('tcmb'),
   updated_at: z.string().default(''),
+  // V2 fields
+  bank_name: z.string().optional(),
+  gold_buy_try: z.number().nonnegative().optional(),
+  gold_sell_try: z.number().nonnegative().optional(),
+  silver_buy_try: z.number().nonnegative().optional(),
+  silver_sell_try: z.number().nonnegative().optional(),
+  source_note: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type MarketRate = z.infer<typeof MarketRateSchema>;
+
+export const BankMetalQuoteSchema = z.object({
+  bank_name: z.string().min(1),
+  date: z.string(), // YYYY-MM-DD
+  gold_buy_try: z.number().nonnegative().optional(), // Bank's buyback price (what you get when selling)
+  gold_sell_try: z.number().nonnegative().optional(), // Bank's selling price (what you pay when buying)
+  silver_buy_try: z.number().nonnegative().optional(),
+  silver_sell_try: z.number().nonnegative().optional(),
+  source_note: z.string().optional(),
+  updated_at: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
+});
+export type BankMetalQuote = z.infer<typeof BankMetalQuoteSchema>;
 
 export const InflationSourceSchema = z.enum(['TUIK', 'ENAG', 'ITO']);
 export type InflationSource = z.infer<typeof InflationSourceSchema>;
@@ -223,6 +311,9 @@ export const InflationRowSchema = z.object({
   source_url: z.string().default(''),
   credibility_note: z.string().default(''),
   updated_at: z.string(),
+  // V2 fields
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
 });
 export type InflationRow = z.infer<typeof InflationRowSchema>;
 
@@ -239,10 +330,29 @@ export const RoutinePresetSchema = z.object({
 });
 export type RoutinePreset = z.infer<typeof RoutinePresetSchema>;
 
+/**
+ * Saved Contacts / Recipients for EFT / FAST / Havale (Spec §9.8).
+ * Strictly NO IBANs or banking credentials.
+ */
+export const SavedContactSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  bank_name: z.string().default(''),
+  relation: z.string().default(''),
+  default_is_mandatory: z.boolean().default(true),
+  default_reason: z.string().default('Family'),
+  notes: z.string().default(''),
+});
+export type SavedContact = z.infer<typeof SavedContactSchema>;
+
 export const AIVisibilitySchema = z.object({
   share_salary: z.boolean().default(false),
+  share_accounts_and_balances: z.boolean().optional(),
+  share_credit_cards: z.boolean().optional(),
   share_investments: z.enum(['NONE', 'PERCENT_ONLY', 'FULL']).default('PERCENT_ONLY'),
   share_business: z.boolean().default(true),
+  share_receipts: z.boolean().optional(),
+  include_private_rows: z.boolean().optional(),
 });
 export type AIVisibility = z.infer<typeof AIVisibilitySchema>;
 
@@ -254,6 +364,10 @@ export const AppConfigSchema = z.object({
   unnecessary_reasons: z.array(z.string()),
   routine_presets: z.array(RoutinePresetSchema),
   AI_Visibility: AIVisibilitySchema,
+  // V2 config keys
+  saved_contacts: z.array(SavedContactSchema).optional(),
+  bank_spreads: z.record(z.string(), z.number().min(0).max(20)).optional(),
+  bank_metal_quotes: z.record(z.string(), BankMetalQuoteSchema).optional(),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 

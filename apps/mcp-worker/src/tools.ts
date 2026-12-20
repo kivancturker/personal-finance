@@ -1,8 +1,13 @@
 import {
   InflationSourceSchema,
   RateTypeSchema,
+  type Account,
+  type BankMetalQuote,
+  type BusinessEntry,
   type Currency,
+  type Expense,
   type Goal,
+  type Income,
   type MarketRate,
 } from '@budget-os/shared';
 import { z } from 'zod';
@@ -12,6 +17,8 @@ import {
   getLatestMarketRate,
 } from './privacy';
 import type { SheetGateway } from './types';
+
+const TR_CARD_TAX_MULTIPLIER = 1.3;
 
 // ---------- Date & Cycle Helpers (pure, timezone-safe) ----------
 
@@ -45,7 +52,13 @@ function getCycleWindow(
   todayIso: string,
   cycleStartDay: number,
   explicitCycleMonth?: string
-): { startDate: string; endDate: string; cycleMonth: string; totalDays: number; daysLeft: number } {
+): {
+  startDate: string;
+  endDate: string;
+  cycleMonth: string;
+  totalDays: number;
+  daysLeft: number;
+} {
   const startDay = Math.max(1, Math.min(28, Math.floor(cycleStartDay)));
 
   let startYear: number;
@@ -139,12 +152,139 @@ function makeUuid(): string {
   return `mcp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// ---------- Zod Input Schemas for the 6 MCP Tools ----------
+function affectsAccount(acc: Account | undefined, date: string, affectsBalance?: boolean): boolean {
+  if (!acc) return false;
+  if (affectsBalance === false) return false;
+  const anchor = acc.balance_as_of_date?.slice(0, 10);
+  if (anchor && date && date.slice(0, 10) < anchor) return false;
+  return true;
+}
+
+function computeBalances(
+  accounts: Account[],
+  income: Income[],
+  expenses: Expense[],
+  business: BusinessEntry[]
+): Map<string, number> {
+  const bal = new Map<string, number>();
+  const byName = new Map<string, Account>();
+  for (const a of accounts) {
+    bal.set(a.account_name, a.starting_balance);
+    byName.set(a.account_name, a);
+  }
+  for (const inc of income) {
+    const acc = byName.get(inc.target_account);
+    if (!affectsAccount(acc, inc.date, inc.affects_balance)) continue;
+    const prev = bal.get(inc.target_account) ?? 0;
+    bal.set(
+      inc.target_account,
+      inc.type === 'salary_deduction' ? prev - inc.amount : prev + inc.amount
+    );
+  }
+  for (const exp of expenses) {
+    const fee = exp.transfer_fee ?? 0;
+    if (exp.entry_kind === 'expense') {
+      if (affectsAccount(byName.get(exp.payment_method), exp.date, exp.affects_balance)) {
+        bal.set(exp.payment_method, (bal.get(exp.payment_method) ?? 0) - (exp.amount + fee));
+      }
+    } else if (exp.entry_kind === 'transfer') {
+      if (affectsAccount(byName.get(exp.payment_method), exp.date, exp.affects_balance)) {
+        bal.set(exp.payment_method, (bal.get(exp.payment_method) ?? 0) - (exp.amount + fee));
+      }
+      if (affectsAccount(byName.get(exp.target_account), exp.date, exp.affects_balance)) {
+        bal.set(exp.target_account, (bal.get(exp.target_account) ?? 0) + exp.amount);
+      }
+    } else if (exp.entry_kind === 'reconciliation') {
+      if (affectsAccount(byName.get(exp.payment_method), exp.date, exp.affects_balance)) {
+        bal.set(exp.payment_method, (bal.get(exp.payment_method) ?? 0) - exp.amount);
+      }
+      if (affectsAccount(byName.get(exp.target_account), exp.date, exp.affects_balance)) {
+        bal.set(exp.target_account, (bal.get(exp.target_account) ?? 0) + exp.amount);
+      }
+    }
+  }
+  for (const biz of business) {
+    if (!affectsAccount(byName.get(biz.payment_method), biz.date, true)) continue;
+    const prev = bal.get(biz.payment_method) ?? 0;
+    bal.set(
+      biz.payment_method,
+      biz.entry_type === 'cost' ? prev - biz.try_amount : prev + biz.try_amount
+    );
+  }
+  return bal;
+}
+
+function splitExpenseAmounts(exp: Expense): {
+  total: number;
+  mandatory: number;
+  unnecessary: number;
+  unnecessaryReasons: Array<{ reason: string; amount: number }>;
+  tags: Record<string, number>;
+} {
+  const fee = exp.transfer_fee ?? 0;
+  if (exp.receipt_items && exp.receipt_items.length > 0) {
+    let mandatory = 0;
+    let unnecessary = 0;
+    const unnecessaryReasons: Array<{ reason: string; amount: number }> = [];
+    const tags: Record<string, number> = {};
+    for (const item of exp.receipt_items) {
+      const lineTotal = item.line_total ?? item.qty * item.unit_price;
+      if (item.is_mandatory) mandatory += lineTotal;
+      else {
+        unnecessary += lineTotal;
+        unnecessaryReasons.push({
+          reason: item.reason?.trim() || exp.reason?.trim() || 'Unspecified',
+          amount: lineTotal,
+        });
+      }
+      const t = item.tag?.trim().toLowerCase() || 'untagged';
+      tags[t] = (tags[t] ?? 0) + lineTotal;
+    }
+    if (fee > 0) {
+      if (exp.is_mandatory) mandatory += fee;
+      else {
+        unnecessary += fee;
+        unnecessaryReasons.push({ reason: 'Transfer Fee', amount: fee });
+      }
+    }
+    return { total: mandatory + unnecessary, mandatory, unnecessary, unnecessaryReasons, tags };
+  }
+
+  const total = exp.amount + fee;
+  const tagList = exp.tags
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  const tags: Record<string, number> = {};
+  for (const t of tagList.length ? tagList : ['untagged']) {
+    tags[t] = (tags[t] ?? 0) + total;
+  }
+  return {
+    total,
+    mandatory: exp.is_mandatory ? total : 0,
+    unnecessary: exp.is_mandatory ? 0 : total,
+    unnecessaryReasons: exp.is_mandatory
+      ? []
+      : [{ reason: exp.reason.trim() || 'Unspecified', amount: total }],
+    tags,
+  };
+}
+
+// ---------- Zod Input Schemas for MCP Tools ----------
 
 const SpendingBreakdownArgs = z.object({
   cycle_month: z
     .string()
     .regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM format')
+    .optional(),
+});
+
+const ReceiptsQueryArgs = z.object({
+  limit: z.number().int().min(1).max(100).default(25),
+  merchant: z.string().optional(),
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/)
     .optional(),
 });
 
@@ -154,6 +294,7 @@ const LogExpenseArgs = z.object({
   is_mandatory: z.boolean().default(false),
   reason: z.string().default(''),
   payment_method: z.string().min(1),
+  merchant: z.string().optional(),
   quantity: z.number().positive().default(1),
   notes: z.string().default(''),
   date: z
@@ -161,6 +302,7 @@ const LogExpenseArgs = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   is_private: z.boolean().default(false),
+  affects_balance: z.boolean().default(true),
 });
 
 const SaveMarketDataArgs = z
@@ -187,6 +329,8 @@ const SaveMarketDataArgs = z
         gold_gram_try: z.number().positive(),
         silver_gram_try: z.number().positive(),
         rate_type: RateTypeSchema.default('tcmb'),
+        bank_name: z.string().optional(),
+        source_note: z.string().optional(),
       })
       .optional(),
   })
@@ -194,6 +338,26 @@ const SaveMarketDataArgs = z
     (v) => (v.inflation_rows && v.inflation_rows.length > 0) || Boolean(v.market_rates_row),
     { message: 'Provide at least one inflation_rows entry or a market_rates_row.' }
   );
+
+const UpdateCardInterestArgs = z.object({
+  account_name: z.string().min(1),
+  monthly_interest_rate_pct: z.number().min(0).max(50),
+  unpaid_statement_balance: z.number().min(0).optional(),
+  source_note: z.string().default('Updated via AI MCP'),
+});
+
+const SaveBankMetalQuotesArgs = z.object({
+  bank_name: z.string().min(1),
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  gold_buy_try: z.number().positive().optional(),
+  gold_sell_try: z.number().positive().optional(),
+  silver_buy_try: z.number().positive().optional(),
+  silver_sell_try: z.number().positive().optional(),
+  source_note: z.string().default('Fetched by AI via MCP'),
+});
 
 // ---------- MCP Tool Catalog (JSON Schema for tools/list) ----------
 
@@ -207,7 +371,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'get_spending_breakdown',
     description:
-      'Returns spending totals by tag, mandatory vs. unnecessary split, top unnecessary reasons, and Pluxee meal-card efficiency for the active or requested cycle (privacy-redacted).',
+      'Returns spending totals by tag, mandatory vs. unnecessary split (including mixed itemized receipts), top unnecessary reasons, and meal-card efficiency for the active or requested cycle.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -232,7 +396,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'get_subscriptions',
     description:
-      'Lists active non-private subscriptions with monthly and annualized TRY cost plus renewals due within the next 7 days.',
+      'Lists active subscriptions with monthly and annualized TRY cost plus renewals due within the next 7 days.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -242,7 +406,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'get_taksit_forecast',
     description:
-      'Lists active non-private credit card installments (taksit/BNPL), total monthly burden, remaining months, and exact drop-off month.',
+      'Lists active credit card installments (taksit/BNPL), total monthly burden, remaining months, and exact drop-off month.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -250,9 +414,53 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'get_accounts_and_balances',
+    description:
+      'Returns active bank accounts, pocket cash (Cash on Me), meal cards, and live calculated balances (strictly gated by AI_Visibility.share_accounts_and_balances).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_credit_cards',
+    description:
+      'Returns active credit cards, current debt, cut/due days, revolving interest rate (nominal + effective KKDF/BSMV ×1.30), unpaid balance, and bound subscriptions/taksit (gated by AI_Visibility.share_credit_cards).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_investments',
+    description:
+      'Returns investment holdings, buy/sell commissions, realized vs. unrealized P&L, and per-bank precious metal quotes (strictly gated by AI_Visibility.share_investments).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_receipts',
+    description:
+      'Returns recent expenses/receipts with merchant names, itemized receipt_items, and EFT/FAST details (strictly gated by AI_Visibility.share_receipts).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Max receipts to return (1-100, default 25).' },
+        merchant: { type: 'string', description: 'Optional substring filter on merchant/notes.' },
+        month: { type: 'string', description: 'Optional YYYY-MM filter.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'log_expense',
     description:
-      'Logs a new personal expense directly to the Master Google Sheet via Apps Script with an idempotent UUID.',
+      'Logs a new personal expense directly to Google Sheets with an idempotent UUID and provenance tagged created_by="ai".',
     inputSchema: {
       type: 'object',
       required: ['amount', 'tags', 'is_mandatory', 'reason', 'payment_method'],
@@ -260,15 +468,20 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         amount: { type: 'number', description: 'Total expense amount in TRY.' },
         tags: {
           oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
-          description: 'Comma-separated tags or array of tags (e.g. ["coffee", "dining"]).',
+          description: 'Comma-separated tags or array of tags.',
         },
         is_mandatory: { type: 'boolean', description: 'True for essential/mandatory spend.' },
-        reason: { type: 'string', description: 'Reason or habit trigger (e.g. Impulse, Work).' },
-        payment_method: { type: 'string', description: 'Account/wallet name (e.g. Ziraat Bankkart, Pluxee).' },
+        reason: { type: 'string', description: 'Reason or habit trigger.' },
+        payment_method: { type: 'string', description: 'Account/wallet name.' },
+        merchant: { type: 'string', description: 'Optional store/merchant name.' },
         quantity: { type: 'number', description: 'Optional unit multiplier (default 1).' },
         notes: { type: 'string', description: 'Optional short note.' },
         date: { type: 'string', description: 'Optional YYYY-MM-DD date (defaults to today TRT).' },
         is_private: { type: 'boolean', description: 'Mark true to hide from future AI reads.' },
+        affects_balance: {
+          type: 'boolean',
+          description: 'Set false for historical expenses already reflected in account balance.',
+        },
       },
       additionalProperties: false,
     },
@@ -276,7 +489,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'save_market_data',
     description:
-      'Saves user-confirmed monthly TÜİK/ENAG/İTO inflation rows (with source_url & credibility_note) and/or a daily Market_Rates row to Google Sheets.',
+      'Saves monthly TÜİK/ENAG/İTO inflation rows and/or a daily Market_Rates row to Google Sheets (stamped updated_by="ai").',
     inputSchema: {
       type: 'object',
       properties: {
@@ -288,7 +501,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             properties: {
               month: { type: 'string', description: 'YYYY-MM reference month' },
               source: { type: 'string', enum: ['TUIK', 'ENAG', 'ITO'] },
-              monthly_pct: { type: 'number', description: 'Monthly CPI % change (e.g. 2.88)' },
+              monthly_pct: { type: 'number', description: 'Monthly CPI % change' },
               source_url: { type: 'string' },
               credibility_note: { type: 'string' },
             },
@@ -303,9 +516,46 @@ export const MCP_TOOLS: McpToolDefinition[] = [
             eur_try: { type: 'number' },
             gold_gram_try: { type: 'number' },
             silver_gram_try: { type: 'number' },
-            rate_type: { type: 'string', enum: ['ziraat_buy', 'tcmb', 'spot'] },
+            rate_type: { type: 'string', enum: ['ziraat_buy', 'bank_quote', 'tcmb', 'spot'] },
+            bank_name: { type: 'string' },
+            source_note: { type: 'string' },
           },
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_credit_card_interest',
+    description:
+      'Updates the nominal monthly revolving interest rate (and optional unpaid statement balance) on a matching credit card in Accounts, tagged updated_by="ai" with source_note.',
+    inputSchema: {
+      type: 'object',
+      required: ['account_name', 'monthly_interest_rate_pct'],
+      properties: {
+        account_name: { type: 'string', description: 'Credit card account name (e.g. Ziraat Bankkart).' },
+        monthly_interest_rate_pct: { type: 'number', description: 'Nominal monthly interest rate % (e.g. 4.25).' },
+        unpaid_statement_balance: { type: 'number', description: 'Optional unpaid statement amount in TRY.' },
+        source_note: { type: 'string', description: 'Source citation (e.g. TCMB/Ziraat official rate).' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_bank_metal_quotes',
+    description:
+      'Saves per-bank gold/silver buy & sell quotes (e.g. Ziraat Bank or DenizBank) into Config.bank_metal_quotes, tagged updated_by="ai" with source_note.',
+    inputSchema: {
+      type: 'object',
+      required: ['bank_name'],
+      properties: {
+        bank_name: { type: 'string', description: 'Bank name (e.g. Ziraat Bank, DenizBank).' },
+        date: { type: 'string', description: 'Optional YYYY-MM-DD (defaults to today TRT).' },
+        gold_buy_try: { type: 'number', description: 'Bank gold buyback price per gram in TRY.' },
+        gold_sell_try: { type: 'number', description: 'Bank gold selling price per gram in TRY.' },
+        silver_buy_try: { type: 'number', description: 'Bank silver buyback price per gram in TRY.' },
+        silver_sell_try: { type: 'number', description: 'Bank silver selling price per gram in TRY.' },
+        source_note: { type: 'string', description: 'Source citation.' },
       },
       additionalProperties: false,
     },
@@ -339,6 +589,7 @@ export async function executeMcpTool(
       const cycleExpenses = safe.expenses.filter(
         (e) =>
           e.entry_kind === 'expense' &&
+          e.affects_balance !== false &&
           e.date >= cycle.startDate &&
           e.date <= cycle.endDate
       );
@@ -353,29 +604,27 @@ export async function executeMcpTool(
       let pluxeeUnnecessaryTry = 0;
 
       for (const exp of cycleExpenses) {
+        const split = splitExpenseAmounts(exp);
         const isPluxee = mealCards.has(exp.payment_method);
         if (isPluxee) {
-          pluxeeTotalTry += exp.amount;
-          if (exp.is_mandatory) pluxeeMandatoryTry += exp.amount;
-          else pluxeeUnnecessaryTry += exp.amount;
+          pluxeeTotalTry += split.total;
+          pluxeeMandatoryTry += split.mandatory;
+          pluxeeUnnecessaryTry += split.unnecessary;
         }
 
-        if (exp.is_mandatory) {
-          mandatoryTry += exp.amount;
-        } else {
-          unnecessaryVariableTry += exp.amount;
-          const r = exp.reason.trim() || 'Unspecified';
-          const prev = unnecessaryByReason.get(r) ?? { amount: 0, count: 0 };
-          unnecessaryByReason.set(r, { amount: prev.amount + exp.amount, count: prev.count + 1 });
+        mandatoryTry += split.mandatory;
+        unnecessaryVariableTry += split.unnecessary;
+
+        for (const ur of split.unnecessaryReasons) {
+          const prev = unnecessaryByReason.get(ur.reason) ?? { amount: 0, count: 0 };
+          unnecessaryByReason.set(ur.reason, {
+            amount: prev.amount + ur.amount,
+            count: prev.count + 1,
+          });
         }
 
-        const tags = exp.tags
-          .split(',')
-          .map((t) => t.trim().toLowerCase())
-          .filter(Boolean);
-        const targetTags = tags.length ? tags : ['untagged'];
-        for (const t of targetTags) {
-          byTag[t] = Math.round(((byTag[t] ?? 0) + exp.amount) * 100) / 100;
+        for (const [t, amt] of Object.entries(split.tags)) {
+          byTag[t] = Math.round(((byTag[t] ?? 0) + amt) * 100) / 100;
         }
       }
 
@@ -418,7 +667,9 @@ export async function executeMcpTool(
           unnecessary_try: Math.round(pluxeeUnnecessaryTry * 100) / 100,
         },
         business_visibility: safe.visibility.share_business ? 'ENABLED' : 'REDACTED',
-        privacy_note: 'All is_private=TRUE records have been excluded.',
+        privacy_note: safe.visibility.include_private_rows
+          ? 'User explicitly enabled include_private_rows.'
+          : 'All is_private=TRUE records have been excluded.',
       };
     }
 
@@ -434,16 +685,17 @@ export async function executeMcpTool(
           .map((a) => a.account_name)
       );
 
-      // Unnecessary cap %
       const cycleVariableExpenses = safe.expenses.filter(
         (e) =>
           e.entry_kind === 'expense' &&
+          e.affects_balance !== false &&
           e.date >= cycle.startDate &&
           e.date <= cycle.endDate
       );
-      const unnecessaryVar = cycleVariableExpenses
-        .filter((e) => !e.is_mandatory)
-        .reduce((s, e) => s + e.amount, 0);
+      const unnecessaryVar = cycleVariableExpenses.reduce(
+        (s, e) => s + splitExpenseAmounts(e).unnecessary,
+        0
+      );
       const unnecessarySubs = safe.recurring
         .filter((r) => r.status === 'active' && r.category === 'subscription' && !r.is_mandatory)
         .reduce((s, r) => {
@@ -456,7 +708,6 @@ export async function executeMcpTool(
           ? Math.round(((unnecessaryVar + unnecessarySubs) / unnecessaryCap) * 100)
           : 0;
 
-      // Active monthly obligations for pacing calculation
       const nonNeg = safe.recurring
         .filter((r) => r.status === 'active' && r.category === 'non_negotiable')
         .reduce((s, r) => {
@@ -482,9 +733,8 @@ export async function executeMcpTool(
       const savingsGoal = resolveGoal(safe.goals, 'monthly_savings', cycle.cycleMonth, 15000);
       const cashCardSpend = cycleVariableExpenses
         .filter((e) => !mealCards.has(e.payment_method))
-        .reduce((s, e) => s + e.amount, 0);
+        .reduce((s, e) => s + e.amount + (e.transfer_fee ?? 0), 0);
 
-      // Compute pacing using internal salary signal without exposing raw salary when share_salary=false
       const salaryForPacing = safe.internalSignals.rawSalaryForPacingOnly ?? 0;
       const safeToSpendMonthly =
         salaryForPacing - nonNeg - activeSubs - activeTaksit - savingsGoal;
@@ -492,7 +742,7 @@ export async function executeMcpTool(
       const todayLimit = remainingSafeToSpend / Math.max(1, cycle.daysLeft);
       const todaySpend = cycleVariableExpenses
         .filter((e) => e.date === todayIso && !mealCards.has(e.payment_method))
-        .reduce((s, e) => s + e.amount, 0);
+        .reduce((s, e) => s + e.amount + (e.transfer_fee ?? 0), 0);
 
       let dailyPacingStatus: 'ahead_of_pace' | 'near_cap' | 'over_pace' = 'ahead_of_pace';
       if (remainingSafeToSpend < 0 || todaySpend > todayLimit) {
@@ -501,7 +751,6 @@ export async function executeMcpTool(
         dailyPacingStatus = 'near_cap';
       }
 
-      // Milestone progress % (always percentage; never leak raw investment/salary totals if restricted)
       const milestoneTarget = resolveGoal(safe.goals, 'wealth_milestone', cycle.cycleMonth, 100000);
       const cashAndCardNet = safe.accounts
         .filter((a) => a.counts_in_net_worth && a.account_type !== 'investment')
@@ -510,7 +759,11 @@ export async function executeMcpTool(
         safe.investments,
         'FULL',
         latestRate,
-        safe.config.ziraat_spread_pct
+        safe.config.ziraat_spread_pct,
+        {
+          bankSpreads: safe.config.bank_spreads,
+          bankMetalQuotes: safe.config.bank_metal_quotes,
+        }
       );
       const invMarketVal =
         fullPortfolio.visibility === 'FULL' ? fullPortfolio.total_market_value_try : 0;
@@ -530,7 +783,11 @@ export async function executeMcpTool(
         safe.investments,
         safe.visibility.share_investments,
         latestRate,
-        safe.config.ziraat_spread_pct
+        safe.config.ziraat_spread_pct,
+        {
+          bankSpreads: safe.config.bank_spreads,
+          bankMetalQuotes: safe.config.bank_metal_quotes,
+        }
       );
 
       const response: Record<string, unknown> = {
@@ -552,7 +809,6 @@ export async function executeMcpTool(
         investments: investmentsView,
       };
 
-      // Only expose raw salary / raw safe-to-spend TRY numbers when explicitly permitted
       if (safe.visibility.share_salary) {
         response.salary_try = salaryForPacing;
         response.remaining_safe_to_spend_try = Math.round(remainingSafeToSpend * 100) / 100;
@@ -577,7 +833,6 @@ export async function executeMcpTool(
           const monthlyTry = r.billing_cycle === 'yearly' ? baseTry / 12 : baseTry;
           const yearlyTry = monthlyTry * 12;
 
-          // Compute days until next billing_day
           let renewYear = ty;
           let renewMonth = tm;
           let dayClamped = Math.min(r.billing_day, daysInMonth(renewYear, renewMonth));
@@ -675,14 +930,204 @@ export async function executeMcpTool(
         cycle_month: cycle.cycleMonth,
         active_count: items.length,
         monthly_burden_try: Math.round(monthlyBurden * 100) / 100,
-        total_remaining_liability_try: Math.round(
-          items.reduce((s, x) => s + x.remaining_liability_try, 0) * 100
-        ) / 100,
+        total_remaining_liability_try:
+          Math.round(items.reduce((s, x) => s + x.remaining_liability_try, 0) * 100) / 100,
         next_drop_off_month: nextDropOffMonth,
         next_drop_off_savings_try: nextDropOffAmount,
         installments: items,
       };
     }
+
+    // ---------- V2 Read Tools (Gated by AI_Visibility) ----------
+
+    case 'get_accounts_and_balances': {
+      const raw = await gateway.fetchBootstrap();
+      const safe = applyPrivacyFirewall(raw);
+      if (!safe.visibility.share_accounts_and_balances) {
+        return {
+          visibility: 'REDACTED',
+          message:
+            'Account balances are disabled in Settings > AI Privacy Policy (share_accounts_and_balances=false).',
+        };
+      }
+
+      const balMap = computeBalances(safe.accounts, safe.income, safe.expenses, safe.business);
+      const accountsOut = safe.accounts
+        .filter((a) => a.status !== 'closed')
+        .map((a) => ({
+          account_name: a.account_name,
+          bank_name: a.bank_name,
+          account_type: a.account_type,
+          currency: a.currency,
+          balance_try: Math.round((balMap.get(a.account_name) ?? a.starting_balance) * 100) / 100,
+          balance_as_of_date: a.balance_as_of_date ?? '',
+          counts_in_net_worth: a.counts_in_net_worth,
+          updated_by: a.updated_by ?? 'user',
+        }));
+
+      const totalLiquidCash = accountsOut
+        .filter((a) => a.account_type === 'cash' || a.account_type === 'physical_cash')
+        .reduce((s, a) => s + a.balance_try, 0);
+      const pocketCash = accountsOut
+        .filter((a) => a.account_type === 'physical_cash')
+        .reduce((s, a) => s + a.balance_try, 0);
+
+      return {
+        as_of: todayIso,
+        total_liquid_cash_try: Math.round(totalLiquidCash * 100) / 100,
+        pocket_cash_try: Math.round(pocketCash * 100) / 100,
+        accounts: accountsOut,
+      };
+    }
+
+    case 'get_credit_cards': {
+      const raw = await gateway.fetchBootstrap();
+      const safe = applyPrivacyFirewall(raw);
+      if (!safe.visibility.share_credit_cards) {
+        return {
+          visibility: 'REDACTED',
+          message:
+            'Credit card details are disabled in Settings > AI Privacy Policy (share_credit_cards=false).',
+        };
+      }
+
+      const latestRate = getLatestMarketRate(safe.marketRates);
+      const cycle = getCycleWindow(todayIso, safe.config.cycle_start_day);
+      const balMap = computeBalances(safe.accounts, safe.income, safe.expenses, safe.business);
+
+      const cards = safe.accounts
+        .filter((a) => a.account_type === 'credit_card' && a.status !== 'closed')
+        .map((card) => {
+          const bal = balMap.get(card.account_name) ?? card.starting_balance;
+          const currentDebt = Math.round(Math.abs(Math.min(0, bal)) * 100) / 100;
+          const ratePct = card.monthly_interest_rate_pct ?? 0;
+          const unpaid = card.unpaid_statement_balance ?? 0;
+          const nominalInterest = Math.round(unpaid * (ratePct / 100) * 100) / 100;
+          const effectiveInterest =
+            Math.round(nominalInterest * TR_CARD_TAX_MULTIPLIER * 100) / 100;
+
+          const boundSubsMonthly = safe.recurring
+            .filter((r) => r.status === 'active' && r.payment_method === card.account_name)
+            .reduce((sum, r) => {
+              const t = convertTry(r.amount, r.currency, latestRate);
+              return sum + (r.billing_cycle === 'yearly' ? t / 12 : t);
+            }, 0);
+
+          const cardTaksit = safe.installments
+            .filter((inst) => inst.provider === card.account_name)
+            .reduce(
+              (acc, inst) => {
+                const diff = compareYm(cycle.cycleMonth, inst.start_month);
+                if (diff >= inst.total_months) return acc;
+                const rem = diff < 0 ? inst.total_months : inst.total_months - diff;
+                if (diff >= 0) acc.thisCycle += inst.monthly_amount;
+                acc.remaining += rem * inst.monthly_amount;
+                return acc;
+              },
+              { thisCycle: 0, remaining: 0 }
+            );
+
+          return {
+            account_name: card.account_name,
+            bank_name: card.bank_name,
+            statement_day: card.statement_day,
+            due_day: card.due_day,
+            current_debt_try: currentDebt,
+            monthly_interest_rate_pct: ratePct,
+            effective_interest_rate_pct: Math.round(ratePct * TR_CARD_TAX_MULTIPLIER * 1000) / 1000,
+            unpaid_statement_balance_try: unpaid,
+            estimated_monthly_interest_try: effectiveInterest,
+            bound_recurring_monthly_try: Math.round(boundSubsMonthly * 100) / 100,
+            this_cycle_taksit_try: Math.round(cardTaksit.thisCycle * 100) / 100,
+            remaining_taksit_liability_try: Math.round(cardTaksit.remaining * 100) / 100,
+            updated_by: card.updated_by ?? 'user',
+            source_note: card.source_note ?? '',
+          };
+        });
+
+      return {
+        as_of: todayIso,
+        active_card_count: cards.length,
+        cards,
+      };
+    }
+
+    case 'get_investments': {
+      const raw = await gateway.fetchBootstrap();
+      const safe = applyPrivacyFirewall(raw);
+      const latestRate = getLatestMarketRate(safe.marketRates);
+      const view = buildRedactedPortfolioView(
+        safe.investments,
+        safe.visibility.share_investments,
+        latestRate,
+        safe.config.ziraat_spread_pct,
+        {
+          bankSpreads: safe.config.bank_spreads,
+          bankMetalQuotes: safe.config.bank_metal_quotes,
+        }
+      );
+
+      return {
+        as_of: todayIso,
+        latest_market_rate: latestRate,
+        bank_metal_quotes: safe.config.bank_metal_quotes ?? {},
+        portfolio: view,
+      };
+    }
+
+    case 'get_receipts': {
+      const args = ReceiptsQueryArgs.parse(rawArgs ?? {});
+      const raw = await gateway.fetchBootstrap();
+      const safe = applyPrivacyFirewall(raw);
+      if (!safe.visibility.share_receipts) {
+        return {
+          visibility: 'REDACTED',
+          message:
+            'Receipt history is disabled in Settings > AI Privacy Policy (share_receipts=false).',
+        };
+      }
+
+      const merchantQuery = args.merchant?.trim().toLowerCase();
+      const matched = safe.expenses
+        .filter((e) => {
+          if (e.entry_kind === 'reconciliation') return false;
+          if (args.month && !e.date.startsWith(args.month)) return false;
+          if (merchantQuery) {
+            const hay = `${e.merchant ?? ''} ${e.notes ?? ''} ${e.tags ?? ''}`.toLowerCase();
+            if (!hay.includes(merchantQuery)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, args.limit)
+        .map((e) => ({
+          id: e.id,
+          date: e.date,
+          entry_kind: e.entry_kind,
+          merchant: e.merchant ?? '',
+          payment_method: e.payment_method,
+          target_account: e.target_account,
+          recipient_bank: e.recipient_bank ?? '',
+          transfer_channel: e.transfer_channel ?? '',
+          transfer_fee: e.transfer_fee ?? 0,
+          amount_try: e.amount,
+          is_mandatory: e.is_mandatory,
+          reason: e.reason,
+          tags: e.tags,
+          notes: e.notes,
+          affects_balance: e.affects_balance ?? true,
+          receipt_items: e.receipt_items ?? [],
+          created_by: e.created_by ?? 'user',
+          updated_by: e.updated_by ?? 'user',
+        }));
+
+      return {
+        count: matched.length,
+        receipts: matched,
+      };
+    }
+
+    // ---------- Write Tools (Always Stamped Provenance: AI) ----------
 
     case 'log_expense': {
       const args = LogExpenseArgs.parse(rawArgs);
@@ -703,6 +1148,10 @@ export async function executeMcpTool(
         reason: args.reason,
         notes: args.notes,
         is_private: args.is_private,
+        merchant: args.merchant ?? '',
+        affects_balance: args.affects_balance,
+        created_by: 'ai',
+        updated_by: 'ai',
         updated_at: updatedAt,
       };
 
@@ -717,6 +1166,7 @@ export async function executeMcpTool(
         amount_try: payload.amount,
         payment_method: payload.payment_method,
         is_mandatory: payload.is_mandatory,
+        created_by: 'ai',
         synced_ids: res.synced_ids,
       };
     }
@@ -744,6 +1194,8 @@ export async function executeMcpTool(
             monthly_pct: row.monthly_pct,
             source_url: row.source_url,
             credibility_note: row.credibility_note,
+            created_by: 'ai',
+            updated_by: 'ai',
             updated_at: updatedAt,
           },
         });
@@ -762,6 +1214,10 @@ export async function executeMcpTool(
             gold_gram_try: mr.gold_gram_try,
             silver_gram_try: mr.silver_gram_try,
             rate_type: mr.rate_type,
+            bank_name: mr.bank_name ?? '',
+            source_note: mr.source_note ?? 'Saved by AI via MCP',
+            created_by: 'ai',
+            updated_by: 'ai',
             updated_at: updatedAt,
           },
         });
@@ -772,6 +1228,105 @@ export async function executeMcpTool(
         ok: res.ok,
         saved_inflation_count: args.inflation_rows?.length ?? 0,
         saved_market_rate: Boolean(args.market_rates_row),
+        updated_by: 'ai',
+        synced_ids: res.synced_ids,
+      };
+    }
+
+    case 'update_credit_card_interest': {
+      const args = UpdateCardInterestArgs.parse(rawArgs);
+      const raw = await gateway.fetchBootstrap();
+      const target = (raw.Accounts ?? []).find(
+        (a) =>
+          a.account_type === 'credit_card' &&
+          a.account_name.toLowerCase() === args.account_name.trim().toLowerCase()
+      );
+      if (!target) {
+        throw new Error(`Credit card account not found: ${args.account_name}`);
+      }
+
+      const updatedAt = now.toISOString();
+      const payload = {
+        ...target,
+        monthly_interest_rate_pct: args.monthly_interest_rate_pct,
+        unpaid_statement_balance:
+          args.unpaid_statement_balance !== undefined
+            ? args.unpaid_statement_balance
+            : target.unpaid_statement_balance,
+        source_note: args.source_note,
+        created_by: target.created_by ?? 'user',
+        updated_by: 'ai',
+        updated_at: updatedAt,
+      };
+
+      const res = await gateway.pushMutations({
+        mutations: [
+          {
+            mutation_id: makeUuid(),
+            tab: 'Accounts',
+            action: 'upsert',
+            payload: payload as unknown as Record<string, unknown>,
+          },
+        ],
+      });
+
+      return {
+        ok: res.ok,
+        account_name: target.account_name,
+        monthly_interest_rate_pct: args.monthly_interest_rate_pct,
+        effective_rate_pct:
+          Math.round(args.monthly_interest_rate_pct * TR_CARD_TAX_MULTIPLIER * 1000) / 1000,
+        updated_by: 'ai',
+        source_note: args.source_note,
+        synced_ids: res.synced_ids,
+      };
+    }
+
+    case 'save_bank_metal_quotes': {
+      const args = SaveBankMetalQuotesArgs.parse(rawArgs);
+      const raw = await gateway.fetchBootstrap();
+      const existingQuotes: Record<string, BankMetalQuote> = {
+        ...(raw.Config?.bank_metal_quotes ?? {}),
+      };
+      const updatedAt = now.toISOString();
+      const bankKey = args.bank_name.trim();
+
+      const nextQuote: BankMetalQuote = {
+        ...(existingQuotes[bankKey] ?? { bank_name: bankKey, date: args.date ?? todayIso }),
+        bank_name: bankKey,
+        date: args.date ?? todayIso,
+        gold_buy_try: args.gold_buy_try ?? existingQuotes[bankKey]?.gold_buy_try,
+        gold_sell_try: args.gold_sell_try ?? existingQuotes[bankKey]?.gold_sell_try,
+        silver_buy_try: args.silver_buy_try ?? existingQuotes[bankKey]?.silver_buy_try,
+        silver_sell_try: args.silver_sell_try ?? existingQuotes[bankKey]?.silver_sell_try,
+        source_note: args.source_note,
+        created_by: existingQuotes[bankKey]?.created_by ?? 'ai',
+        updated_by: 'ai',
+        updated_at: updatedAt,
+      };
+
+      existingQuotes[bankKey] = nextQuote;
+
+      const res = await gateway.pushMutations({
+        mutations: [
+          {
+            mutation_id: makeUuid(),
+            tab: 'Config',
+            action: 'upsert',
+            payload: {
+              key: 'bank_metal_quotes',
+              value: existingQuotes,
+              updated_at: updatedAt,
+            },
+          },
+        ],
+      });
+
+      return {
+        ok: res.ok,
+        bank_name: bankKey,
+        quote: nextQuote,
+        updated_by: 'ai',
         synced_ids: res.synced_ids,
       };
     }

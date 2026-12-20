@@ -1,5 +1,5 @@
 /**
- * Budget OS — Google Apps Script REST API (Stage 1)
+ * Budget OS — Google Apps Script REST API (V2 Ready)
  *
  * Security:
  * - Every request requires `token` matching Script Property `API_SECRET`.
@@ -25,10 +25,13 @@ const NUMBER_COLUMNS = new Set([
   'starting_balance',
   'statement_day',
   'due_day',
+  'monthly_interest_rate_pct',
+  'unpaid_statement_balance',
   'expected_day',
   'amount',
   'billing_day',
   'quantity',
+  'transfer_fee',
   'total_amount',
   'total_months',
   'monthly_amount',
@@ -44,7 +47,21 @@ const NUMBER_COLUMNS = new Set([
   'eur_try',
   'gold_gram_try',
   'silver_gram_try',
+  'gold_buy_try',
+  'gold_sell_try',
+  'silver_buy_try',
+  'silver_sell_try',
   'monthly_pct',
+]);
+
+const OPTIONAL_NUMBER_COLUMNS = new Set([
+  'monthly_interest_rate_pct',
+  'unpaid_statement_balance',
+  'transfer_fee',
+  'gold_buy_try',
+  'gold_sell_try',
+  'silver_buy_try',
+  'silver_sell_try',
 ]);
 
 const BOOLEAN_COLUMNS = new Set([
@@ -52,9 +69,23 @@ const BOOLEAN_COLUMNS = new Set([
   'is_private',
   'is_recurring',
   'is_mandatory',
+  'counts_in_safe_to_spend',
+  'affects_balance',
 ]);
 
-const DATE_ONLY_COLUMNS = new Set(['date', 'deadline', 'cooldown_until']);
+const OPTIONAL_BOOLEAN_COLUMNS = new Set([
+  'counts_in_safe_to_spend',
+  'affects_balance',
+]);
+
+const JSON_COLUMNS = new Set(['receipt_items']);
+
+const DATE_ONLY_COLUMNS = new Set([
+  'date',
+  'deadline',
+  'cooldown_until',
+  'balance_as_of_date',
+]);
 
 function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
@@ -75,9 +106,23 @@ function isAuthorized_(token) {
 function formatCellValue_(colName, rawVal) {
   if (rawVal === '' || rawVal === null || rawVal === undefined) {
     if (colName === 'statement_day' || colName === 'due_day') return null;
+    if (OPTIONAL_BOOLEAN_COLUMNS.has(colName)) return undefined;
+    if (OPTIONAL_NUMBER_COLUMNS.has(colName)) return undefined;
+    if (JSON_COLUMNS.has(colName)) return undefined;
     if (BOOLEAN_COLUMNS.has(colName)) return false;
     if (NUMBER_COLUMNS.has(colName)) return 0;
     return '';
+  }
+
+  if (JSON_COLUMNS.has(colName)) {
+    if (typeof rawVal === 'string') {
+      try {
+        return JSON.parse(rawVal);
+      } catch (err) {
+        return undefined;
+      }
+    }
+    return rawVal;
   }
 
   if (rawVal instanceof Date) {
@@ -118,7 +163,10 @@ function readTabRows_(ss, tabName) {
     for (let c = 0; c < headers.length; c++) {
       const col = headers[c];
       if (!col) continue;
-      obj[col] = formatCellValue_(col, row[c]);
+      const val = formatCellValue_(col, row[c]);
+      if (val !== undefined) {
+        obj[col] = val;
+      }
     }
     rows.push(obj);
   }
@@ -210,6 +258,43 @@ function getPrimaryKeyForTab_(tabName, payload) {
 }
 
 /**
+ * Ensures the target sheet has all expected headers from TAB_SCHEMA without touching user rows,
+ * and returns the actual ordered headers of row 1 so writes always land in the exact columns.
+ */
+function ensureTabHeaders_(sheet, tabName) {
+  const expected = TAB_SCHEMA[tabName];
+  const lastCol = sheet.getLastColumn();
+  if (lastCol === 0) {
+    const r = sheet.getRange(1, 1, 1, expected.length);
+    r.setValues([expected]);
+    styleHeaderRange_(r);
+    sheet.setFrozenRows(1);
+    return expected.slice();
+  }
+
+  const current = sheet
+    .getRange(1, 1, 1, lastCol)
+    .getValues()[0]
+    .map(function (h) {
+      return String(h || '').trim();
+    });
+
+  const existingSet = new Set(current.filter(Boolean));
+  const missing = expected.filter(function (c) {
+    return !existingSet.has(c);
+  });
+
+  if (missing.length > 0) {
+    const appendRange = sheet.getRange(1, lastCol + 1, 1, missing.length);
+    appendRange.setValues([missing]);
+    styleHeaderRange_(appendRange);
+    return current.concat(missing);
+  }
+
+  return current;
+}
+
+/**
  * POST ?token=...
  * Body: { mutations: [{ mutation_id, tab, action: 'upsert' | 'delete', payload }] }
  */
@@ -275,7 +360,7 @@ function doPost(e) {
         return;
       }
 
-      const headers = TAB_SCHEMA[tabName];
+      const headers = ensureTabHeaders_(sheet, tabName);
       const lastRow = sheet.getLastRow();
       const idToRow = {};
 
