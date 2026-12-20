@@ -62,7 +62,7 @@ export function calculateAccountBalances(
   }
 
   for (const exp of expenses) {
-    const fee = exp.transfer_fee ?? 0;
+    const fee = Number(exp.transfer_fee) || 0;
     if (exp.entry_kind === 'expense') {
       const srcAcc = accountByName.get(exp.payment_method);
       if (doesEntryAffectAccountBalance(srcAcc, exp.date, exp.affects_balance)) {

@@ -747,8 +747,8 @@ export function calculateCardStatementForecasts(params: {
         remainingFutureTaksitOnCard += remainingMonths * inst.monthly_amount;
       }
 
-      const monthlyInterestRatePct = card.monthly_interest_rate_pct ?? 0;
-      const unpaidStatementBalance = card.unpaid_statement_balance ?? 0;
+      const monthlyInterestRatePct = Number(card.monthly_interest_rate_pct) || 0;
+      const unpaidStatementBalance = Number(card.unpaid_statement_balance) || 0;
       const {
         effectiveRatePct,
         nominalMonthlyInterest,

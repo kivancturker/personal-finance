@@ -49,7 +49,7 @@ export interface ExpenseLineSplit {
  * supermarket receipt accurately splits essentials from impulse snacks.
  */
 export function getExpenseLineSplit(exp: Expense): ExpenseLineSplit {
-  const fee = exp.transfer_fee ?? 0;
+  const fee = Number(exp.transfer_fee) || 0;
 
   if (exp.receipt_items && exp.receipt_items.length > 0) {
     let mandatoryAmount = 0;
@@ -331,13 +331,13 @@ export function calculateSafeToSpend(params: {
   );
 
   const cycleCashAndCardVariableExpenses = cycleCashAndCardExpenses.reduce(
-    (sum, e) => sum + e.amount + (e.transfer_fee ?? 0),
+    (sum, e) => sum + e.amount + (Number(e.transfer_fee) || 0),
     0
   );
 
   const todayCashAndCardSpend = cycleCashAndCardExpenses
     .filter((e) => e.date.slice(0, 10) === todayIso.slice(0, 10))
-    .reduce((sum, e) => sum + e.amount + (e.transfer_fee ?? 0), 0);
+    .reduce((sum, e) => sum + e.amount + (Number(e.transfer_fee) || 0), 0);
 
   const remainingSafeToSpend = safeToSpendMonthly - cycleCashAndCardVariableExpenses;
   const todayLimit = remainingSafeToSpend / Math.max(1, cycle.daysLeft);
