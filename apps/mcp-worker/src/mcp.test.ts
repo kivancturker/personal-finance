@@ -581,6 +581,7 @@ describe('MCP Tools & V2 Expansion (Spec §6.2 + §9.10)', () => {
         bank_name: 'DenizBank',
         gold_buy_try: 3280,
         gold_sell_try: 3360,
+        platinum_buy_try: 1120,
         source_note: 'DenizBank live rate',
       },
       gw,
@@ -589,6 +590,45 @@ describe('MCP Tools & V2 Expansion (Spec §6.2 + §9.10)', () => {
     expect(metalQuote.ok).toBe(true);
     expect(captured[3].mutations[0].tab).toBe('Config');
     expect(captured[3].mutations[0].payload.key).toBe('bank_metal_quotes');
+
+    const customStock = await executeMcpTool(
+      'save_custom_investment_asset',
+      {
+        label: 'Türk Hava Yolları',
+        symbol: 'THYAO',
+        category: 'stock',
+        currency: 'TRY',
+        current_price: 315.5,
+        source_note: 'BIST close',
+      },
+      gw,
+      fixedNow
+    );
+    expect(customStock.ok).toBe(true);
+    expect(customStock.created_by).toBe('ai');
+    expect(captured[4].mutations[0].tab).toBe('Config');
+    expect(captured[4].mutations[0].payload.key).toBe('custom_investment_assets');
+
+    const invLog = await executeMcpTool(
+      'log_investment',
+      {
+        asset: 'stock_thyao',
+        action: 'buy',
+        quantity: 10,
+        unit_price: 310,
+        commission_fee: 15,
+        account_name: 'Midas Borsa',
+        bank: 'Midas',
+        asset_label: 'Türk Hava Yolları',
+        asset_category: 'stock',
+      },
+      gw,
+      fixedNow
+    );
+    expect(invLog.ok).toBe(true);
+    expect(invLog.total_paid_try).toBe(3115);
+    expect(captured[5].mutations[0].tab).toBe('Investments');
+    expect(captured[5].mutations[0].payload.created_by).toBe('ai');
   });
 
   it('handles Bearer auth and JSON-RPC initialize + tools/list', async () => {
@@ -614,6 +654,8 @@ describe('MCP Tools & V2 Expansion (Spec §6.2 + §9.10)', () => {
       'save_market_data',
       'update_credit_card_interest',
       'save_bank_metal_quotes',
+      'save_custom_investment_asset',
+      'log_investment',
     ]);
   });
 });

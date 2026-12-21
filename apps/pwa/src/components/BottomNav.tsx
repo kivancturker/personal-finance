@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Briefcase,
+  Coins,
   Home,
   LayoutGrid,
   PlusCircle,
@@ -17,6 +18,7 @@ export type NavTab =
   | 'log'
   | 'accounts'
   | 'recurring'
+  | 'investments'
   | 'wealth'
   | 'business'
   | 'wishlist'
@@ -28,6 +30,7 @@ interface BottomNavProps {
 }
 
 const MORE_TABS: Array<{ id: NavTab; label: string; desc: string; icon: typeof Repeat }> = [
+  { id: 'investments', label: 'Investments', desc: 'Metals, stocks & accounts', icon: Coins },
   { id: 'recurring', label: 'Recurring', desc: 'Rent & What-If Cancel', icon: Repeat },
   { id: 'business', label: 'Side-Business', desc: 'Isolated project P&L', icon: Briefcase },
   { id: 'wishlist', label: 'Wishlist', desc: 'Want-to-Buy engine', icon: Sparkles },

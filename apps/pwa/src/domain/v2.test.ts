@@ -503,4 +503,112 @@ describe('V2 — Card Revolving Interest (KKDF/BSMV ×1.30), Buy/Sell Commission
     expect(gold.nominalPnL).toBeCloseTo(2340, 2);
     expect(gold.realizedPnL).toBeCloseTo(1100, 2);
   });
+
+  it('values Darphane gold coins, platinum quotes, custom stocks, and per-investment-account totals', () => {
+    const txs: Investment[] = [
+      {
+        id: 'inv_quarter',
+        date: '2026-12-01',
+        asset: 'gold_quarter',
+        action: 'buy',
+        quantity: 2,
+        unit_price: 5200,
+        commission_fee: 0,
+        total_paid: 10400,
+        bank: 'Ziraat Bank',
+        account_name: 'Ziraat Altın',
+        is_private: false,
+        updated_at: '',
+      },
+      {
+        id: 'inv_pt',
+        date: '2026-12-05',
+        asset: 'platinum_gram',
+        action: 'buy',
+        quantity: 5,
+        unit_price: 1100,
+        commission_fee: 50,
+        total_paid: 5550,
+        bank: 'DenizBank',
+        account_name: 'DenizBank Kıymetli Maden',
+        is_private: false,
+        updated_at: '',
+      },
+      {
+        id: 'inv_aapl',
+        date: '2026-12-10',
+        asset: 'stock_aapl',
+        action: 'buy',
+        quantity: 2,
+        unit_price: 7000,
+        commission_fee: 35,
+        total_paid: 14035,
+        bank: 'Midas',
+        account_name: 'Midas Borsa',
+        asset_label: 'Apple Inc.',
+        asset_category: 'stock',
+        is_private: false,
+        updated_at: '',
+      },
+    ];
+
+    const bankMetalQuotes: Record<string, BankMetalQuote> = {
+      'Ziraat Bank': {
+        bank_name: 'Ziraat Bank',
+        date: '2026-12-20',
+        gold_buy_try: 3400,
+      },
+      DenizBank: {
+        bank_name: 'DenizBank',
+        date: '2026-12-20',
+        platinum_buy_try: 1200,
+      },
+    };
+
+    const customAssets = [
+      {
+        id: 'stock_aapl',
+        label: 'Apple Inc.',
+        symbol: 'AAPL',
+        category: 'stock' as const,
+        currency: 'USD' as const,
+        unit_label: 'share',
+        current_price: 220, // 220 * 35.0 USD/TRY = 7700 TRY/share
+        created_by: 'ai' as const,
+        updated_by: 'ai' as const,
+      },
+    ];
+
+    const summary = calculatePortfolioSummary(txs, RATE, 1.8, {
+      bankMetalQuotes,
+      customAssets,
+    });
+
+    // Çeyrek Altın: 2 coins * (3400 * 1.6065) = 10924.2
+    const quarter = summary.positions.find((p) => p.asset === 'gold_quarter')!;
+    expect(quarter.effectiveBuybackUnitPrice).toBeCloseTo(3400 * 1.6065, 2);
+    expect(quarter.currentMarketValue).toBeCloseTo(2 * 3400 * 1.6065, 2);
+
+    // Platinum: 5g * 1200 = 6000
+    const pt = summary.positions.find((p) => p.asset === 'platinum_gram')!;
+    expect(pt.currentMarketValue).toBeCloseTo(6000, 2);
+
+    // AAPL: 2 shares * (220 USD * 35.0) = 15400
+    const aapl = summary.positions.find((p) => p.asset === 'stock_aapl')!;
+    expect(aapl.label).toBe('Apple Inc.');
+    expect(aapl.symbol).toBe('AAPL');
+    expect(aapl.currentMarketValue).toBeCloseTo(15400, 2);
+    expect(aapl.nominalPnL).toBeCloseTo(1365, 2);
+
+    // Per-investment-account breakdown (each account starts with 0 cash, gets value purely from holdings)
+    expect(summary.byInvestmentAccount['Ziraat Altın'].marketValue).toBeCloseTo(
+      2 * 3400 * 1.6065,
+      2
+    );
+    expect(summary.byInvestmentAccount['DenizBank Kıymetli Maden'].marketValue).toBeCloseTo(
+      6000,
+      2
+    );
+    expect(summary.byInvestmentAccount['Midas Borsa'].marketValue).toBeCloseTo(15400, 2);
+  });
 });

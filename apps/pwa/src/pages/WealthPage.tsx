@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Building2,
+  ArrowRight,
   Coins,
   CreditCard,
   ExternalLink,
@@ -10,41 +8,28 @@ import {
   Layers,
   Percent,
   Plus,
-  RefreshCw,
   Target,
   Trash2,
 } from 'lucide-react';
 import type {
   Account,
-  BankMetalQuote,
   InflationRow,
   InflationSource,
-  Investment,
-  InvestmentAction,
-  InvestmentAsset,
   MarketRate,
-  RateType,
 } from '@budget-os/shared';
 import {
   deleteInflationRow,
   deleteInstallment,
-  deleteInvestment,
   saveAccount,
-  saveConfigKey,
   saveInflationRow,
   saveInstallment,
-  saveInvestment,
-  saveMarketRate,
 } from '../db/sync';
 import {
-  calculateRealPortfolioSummary,
   formatShortDate,
   formatTry,
   INFLATION_SOURCE_LABELS,
   INFLATION_SOURCES,
-  INVESTMENT_ASSET_LABELS,
   isAccountActive,
-  toIsoDate,
   type CardStatementForecast,
   type InflationReminder,
   type NetWorthSummary,
@@ -52,7 +37,6 @@ import {
   type TaksitSummary,
 } from '../domain';
 import type { PrivacyMaskState } from '../hooks/usePrivacyMask';
-import { InvestmentPriceChart } from '../components/InvestmentPriceChart';
 import { MaskedAmount, ProvenanceBadge } from '../components/PrivacyMask';
 
 interface WealthPageProps {
@@ -60,18 +44,13 @@ interface WealthPageProps {
   portfolio: PortfolioSummary;
   taksit: TaksitSummary;
   cardForecasts: CardStatementForecast[];
-  investments: Investment[];
-  marketRates: MarketRate[];
   inflation: InflationRow[];
   inflationReminder: InflationReminder;
   accounts: Account[];
   latestRate: MarketRate;
-  ziraatSpreadPct: number;
-  bankSpreads: Record<string, number>;
-  bankMetalQuotes: Record<string, BankMetalQuote>;
   cycleMonth: string;
-  todayIso: string;
   privacy: PrivacyMaskState;
+  onOpenInvestments: () => void;
   onNotify: (text: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -80,18 +59,13 @@ export function WealthPage({
   portfolio,
   taksit,
   cardForecasts,
-  investments,
-  marketRates,
   inflation,
   inflationReminder,
   accounts,
   latestRate,
-  ziraatSpreadPct,
-  bankSpreads,
-  bankMetalQuotes,
   cycleMonth,
-  todayIso,
   privacy,
+  onOpenInvestments,
   onNotify,
 }: WealthPageProps) {
   const activeCreditCards = useMemo(
@@ -99,16 +73,12 @@ export function WealthPage({
     [accounts]
   );
 
-  const knownBanks = useMemo(() => {
-    const set = new Set<string>(['Ziraat Bank', 'DenizBank']);
-    for (const a of accounts) if (a.bank_name) set.add(a.bank_name);
-    for (const tx of investments) if (tx.bank) set.add(tx.bank);
-    for (const b of Object.keys(bankMetalQuotes)) set.add(b);
-    return Array.from(set);
-  }, [accounts, investments, bankMetalQuotes]);
+  const activeInvestmentAccounts = useMemo(
+    () => accounts.filter((a) => a.account_type === 'investment' && isAccountActive(a)),
+    [accounts]
+  );
 
   const [netWorthView, setNetWorthView] = useState<'market' | 'contribution'>('market');
-  const [returnMode, setReturnMode] = useState<'nominal' | InflationSource>('nominal');
 
   // Card interest quick editor
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
@@ -123,22 +93,6 @@ export function WealthPage({
   const [infUrl, setInfUrl] = useState('');
   const [infNote, setInfNote] = useState('');
 
-  // Market rates + Per-bank metal quotes editor
-  const [showRatesEditor, setShowRatesEditor] = useState(false);
-  const [rateUsd, setRateUsd] = useState(String(latestRate.usd_try));
-  const [rateEur, setRateEur] = useState(String(latestRate.eur_try));
-  const [rateGold, setRateGold] = useState(String(latestRate.gold_gram_try));
-  const [rateSilver, setRateSilver] = useState(String(latestRate.silver_gram_try));
-  const [rateType, setRateType] = useState<RateType>(latestRate.rate_type);
-
-  const [showBankQuoteEditor, setShowBankQuoteEditor] = useState(false);
-  const [quoteBank, setQuoteBank] = useState(() => knownBanks[0] ?? 'Ziraat Bank');
-  const [quoteGoldBuy, setQuoteGoldBuy] = useState('');
-  const [quoteGoldSell, setQuoteGoldSell] = useState('');
-  const [quoteSilverBuy, setQuoteSilverBuy] = useState('');
-  const [quoteSilverSell, setQuoteSilverSell] = useState('');
-  const [quoteSpreadPct, setQuoteSpreadPct] = useState('1.8');
-
   // Add Taksit form
   const [showAddTaksit, setShowAddTaksit] = useState(false);
   const [tItem, setTItem] = useState('');
@@ -152,16 +106,6 @@ export function WealthPage({
   const [tMandatory, setTMandatory] = useState(false);
   const [tReason, setTReason] = useState('Impulse');
 
-  // Add Investment form
-  const [showAddInv, setShowAddInv] = useState(false);
-  const [invDate, setInvDate] = useState(() => toIsoDate(new Date()));
-  const [invAsset, setInvAsset] = useState<InvestmentAsset>('gold_gram');
-  const [invAction, setInvAction] = useState<InvestmentAction>('buy');
-  const [invQty, setInvQty] = useState('');
-  const [invUnitPrice, setInvUnitPrice] = useState(String(latestRate.gold_gram_try));
-  const [invCommission, setInvCommission] = useState('0');
-  const [invBank, setInvBank] = useState(() => knownBanks[0] ?? 'Ziraat Bank');
-
   useEffect(() => {
     if (
       activeCreditCards.length > 0 &&
@@ -171,17 +115,6 @@ export function WealthPage({
       setTProvider(activeCreditCards[0].account_name);
     }
   }, [activeCreditCards, tProvider]);
-
-  const realPortfolio = useMemo(() => {
-    if (returnMode === 'nominal') return null;
-    return calculateRealPortfolioSummary({
-      investments,
-      portfolio,
-      inflationRows: inflation,
-      source: returnMode,
-      todayIso,
-    });
-  }, [returnMode, investments, portfolio, inflation, todayIso]);
 
   const sortedInflation = useMemo(
     () =>
@@ -226,60 +159,12 @@ export function WealthPage({
     );
   };
 
-  const handleSaveBankQuote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const bankKey = quoteBank.trim();
-    if (!bankKey) return;
-    const goldBuy = parseFloat(quoteGoldBuy.replace(',', '.'));
-    const goldSell = parseFloat(quoteGoldSell.replace(',', '.'));
-    const silverBuy = parseFloat(quoteSilverBuy.replace(',', '.'));
-    const silverSell = parseFloat(quoteSilverSell.replace(',', '.'));
-    const spread = parseFloat(quoteSpreadPct.replace(',', '.'));
-
-    if (!Number.isNaN(spread) && spread >= 0) {
-      await saveConfigKey('bank_spreads', { ...bankSpreads, [bankKey]: spread });
-    }
-
-    const nextQuote: BankMetalQuote = {
-      bank_name: bankKey,
-      date: todayIso,
-      gold_buy_try: !Number.isNaN(goldBuy) && goldBuy > 0 ? goldBuy : undefined,
-      gold_sell_try: !Number.isNaN(goldSell) && goldSell > 0 ? goldSell : undefined,
-      silver_buy_try: !Number.isNaN(silverBuy) && silverBuy > 0 ? silverBuy : undefined,
-      silver_sell_try: !Number.isNaN(silverSell) && silverSell > 0 ? silverSell : undefined,
-      updated_at: new Date().toISOString(),
-      created_by: bankMetalQuotes[bankKey]?.created_by ?? 'user',
-      updated_by: 'user',
-    };
-
-    await saveConfigKey('bank_metal_quotes', {
-      ...bankMetalQuotes,
-      [bankKey]: nextQuote,
-    });
-    setShowBankQuoteEditor(false);
-    onNotify(`Saved ${bankKey} precious metal rates`, 'success');
-  };
-
   const activeNetWorthValue =
     netWorthView === 'market' ? netWorth.marketNetWorth : netWorth.contributionNetWorth;
   const activeProgressPct =
     netWorth.milestoneTarget > 0
       ? Math.min(100, Math.max(0, (activeNetWorthValue / netWorth.milestoneTarget) * 100))
       : 0;
-
-  const handleSaveRates = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await saveMarketRate({
-      date: toIsoDate(new Date()),
-      usd_try: Number(rateUsd) || latestRate.usd_try,
-      eur_try: Number(rateEur) || latestRate.eur_try,
-      gold_gram_try: Number(rateGold) || latestRate.gold_gram_try,
-      silver_gram_try: Number(rateSilver) || latestRate.silver_gram_try,
-      rate_type: rateType,
-    });
-    setShowRatesEditor(false);
-    onNotify('Updated Market Rates for today', 'success');
-  };
 
   const handleAddTaksit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,47 +191,10 @@ export function WealthPage({
     onNotify(`Added ${months}-month taksit on ${providerFinal}`, 'success');
   };
 
-  const handleAddInvestment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const qty = parseFloat(invQty.replace(',', '.'));
-    const unit = parseFloat(invUnitPrice.replace(',', '.'));
-    const comm = Math.max(0, parseFloat(invCommission.replace(',', '.')) || 0);
-    if (!qty || qty <= 0 || !unit || unit <= 0) return;
-
-    // For buys: total_paid = gross + commission; for sells: net proceeds = gross - commission
-    const totalAmount =
-      invAction === 'buy'
-        ? Math.round((qty * unit + comm) * 100) / 100
-        : Math.round(Math.max(0, qty * unit - comm) * 100) / 100;
-
-    await saveInvestment({
-      date: invDate,
-      asset: invAsset,
-      action: invAction,
-      quantity: qty,
-      unit_price: unit,
-      commission_fee: comm,
-      total_paid: totalAmount,
-      bank: invBank.trim() || 'Ziraat Bank',
-      is_private: false,
-    });
-    setInvQty('');
-    setInvCommission('0');
-    setShowAddInv(false);
-    onNotify(
-      `Logged ${invAction} ${qty} ${INVESTMENT_ASSET_LABELS[invAsset]} (${formatTry(totalAmount)})`,
-      'success'
-    );
-  };
-
   const maxForecastBurden = Math.max(
     1,
     ...taksit.forecast6Months.map((p) => p.monthlyBurden)
   );
-
-  const recentInvestments = [...investments]
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 15);
 
   return (
     <div className="space-y-4 lg:space-y-6">
@@ -710,434 +558,34 @@ export function WealthPage({
         </section>
       </div>
 
-      {/* Bottom 12-Col Row: Investments Ledger & Interactive Chart (7) + Taksit / BNPL Tracker (5) */}
+      {/* Middle 12-Col Row: Investments Snapshot linking to dedicated Investments Page (7) + Taksit Tracker (5) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start lg:gap-6">
-        {/* Investments Ledger (Gold, Silver, FX, Buy/Sell Commissions, Realized P&L & Per-Bank Prices) */}
+        {/* Investments Snapshot Card -> opens dedicated Investments Page */}
         <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/80 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
                 <Coins className="h-4 w-4 text-amber-500" />
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Investments, Commissions &amp; Per-Bank Metal Prices
+                  Investments Portfolio
                 </h2>
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Realized vs. Unrealized P&amp;L · Default spread -{ziraatSpreadPct}% over{' '}
-                {latestRate.rate_type.toUpperCase()} ({latestRate.date})
+                {activeInvestmentAccounts.length} investment account
+                {activeInvestmentAccounts.length === 1 ? '' : 's'} · {portfolio.positions.length}{' '}
+                open position{portfolio.positions.length === 1 ? '' : 's'}
               </p>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const existing = bankMetalQuotes[quoteBank];
-                  setQuoteGoldBuy(existing?.gold_buy_try ? String(existing.gold_buy_try) : '');
-                  setQuoteGoldSell(existing?.gold_sell_try ? String(existing.gold_sell_try) : '');
-                  setQuoteSilverBuy(existing?.silver_buy_try ? String(existing.silver_buy_try) : '');
-                  setQuoteSilverSell(existing?.silver_sell_try ? String(existing.silver_sell_try) : '');
-                  setQuoteSpreadPct(String(bankSpreads[quoteBank] ?? ziraatSpreadPct));
-                  setShowBankQuoteEditor((v) => !v);
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300"
-              >
-                <Building2 className="h-3.5 w-3.5" />
-                Bank Prices
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRateUsd(String(latestRate.usd_try));
-                  setRateEur(String(latestRate.eur_try));
-                  setRateGold(String(latestRate.gold_gram_try));
-                  setRateSilver(String(latestRate.silver_gram_try));
-                  setRateType(latestRate.rate_type);
-                  setShowRatesEditor((v) => !v);
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Spot Rates
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAddInv((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Buy / Sell
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onOpenInvestments}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-xs transition hover:bg-amber-400"
+            >
+              Open Investments Page
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
 
-          {/* Per-Bank Precious Metal Quotes Strip */}
-          {Object.keys(bankMetalQuotes).length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {Object.values(bankMetalQuotes).map((bq) => (
-                <div
-                  key={bq.bank_name}
-                  className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/5 px-3 py-1.5 text-[11px]"
-                >
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
-                    {bq.bank_name}
-                  </span>
-                  <ProvenanceBadge
-                    createdBy={bq.created_by}
-                    updatedBy={bq.updated_by}
-                    sourceNote={bq.source_note}
-                  />
-                  {bq.gold_buy_try ? (
-                    <span className="tabular-nums text-amber-700 dark:text-amber-300">
-                      Au Buy ₺{bq.gold_buy_try}
-                    </span>
-                  ) : null}
-                  {bq.silver_buy_try ? (
-                    <span className="tabular-nums text-slate-500">
-                      Ag Buy ₺{bq.silver_buy_try}
-                    </span>
-                  ) : null}
-                  <span className="text-[10px] text-slate-400">({bq.date})</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Per-Bank Precious Metal Price Editor (Spec §9.9) */}
-          {showBankQuoteEditor && (
-            <form
-              onSubmit={handleSaveBankQuote}
-              className="space-y-2.5 rounded-2xl border border-amber-500/30 bg-slate-50 p-3.5 dark:bg-slate-950"
-            >
-              <p className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                Set Per-Bank Precious Metal Prices (e.g. Ziraat Bank vs. DenizBank)
-              </p>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Bank</label>
-                  <input
-                    type="text"
-                    list="known-banks-list"
-                    value={quoteBank}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setQuoteBank(next);
-                      const q = bankMetalQuotes[next];
-                      setQuoteGoldBuy(q?.gold_buy_try ? String(q.gold_buy_try) : '');
-                      setQuoteGoldSell(q?.gold_sell_try ? String(q.gold_sell_try) : '');
-                      setQuoteSilverBuy(q?.silver_buy_try ? String(q.silver_buy_try) : '');
-                      setQuoteSilverSell(q?.silver_sell_try ? String(q.silver_sell_try) : '');
-                      setQuoteSpreadPct(String(bankSpreads[next] ?? ziraatSpreadPct));
-                    }}
-                    className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                  <datalist id="known-banks-list">
-                    {knownBanks.map((b) => (
-                      <option key={b} value={b} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    Gold Buyback (₺/g)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Bank buys at"
-                    value={quoteGoldBuy}
-                    onChange={(e) => setQuoteGoldBuy(e.target.value)}
-                    className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    Gold Sell (₺/g)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Bank sells at"
-                    value={quoteGoldSell}
-                    onChange={(e) => setQuoteGoldSell(e.target.value)}
-                    className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    Silver Buyback (₺/g)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Bank buys at"
-                    value={quoteSilverBuy}
-                    onChange={(e) => setQuoteSilverBuy(e.target.value)}
-                    className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    Silver Sell (₺/g)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="Bank sells at"
-                    value={quoteSilverSell}
-                    onChange={(e) => setQuoteSilverSell(e.target.value)}
-                    className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    Fallback Spread (%)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    value={quoteSpreadPct}
-                    onChange={(e) => setQuoteSpreadPct(e.target.value)}
-                    className="tabular-nums mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBankQuoteEditor(false)}
-                  className="px-2 py-1 text-xs text-slate-500"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-slate-950"
-                >
-                  Save {quoteBank} Rates
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Inline Market Rates Editor */}
-          {showRatesEditor && (
-            <form
-              onSubmit={handleSaveRates}
-              className="grid grid-cols-2 gap-2 rounded-2xl border border-sky-500/30 bg-slate-50 p-3.5 sm:grid-cols-5 dark:bg-slate-950"
-            >
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-500">Gold/g</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={rateGold}
-                  onChange={(e) => setRateGold(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-500">Silver/g</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={rateSilver}
-                  onChange={(e) => setRateSilver(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-500">USD/TRY</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={rateUsd}
-                  onChange={(e) => setRateUsd(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-              </div>
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-500">EUR/TRY</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={rateEur}
-                  onChange={(e) => setRateEur(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-              </div>
-              <div className="col-span-2 sm:col-span-1">
-                <label className="text-[10px] font-bold uppercase text-slate-500">Type</label>
-                <select
-                  value={rateType}
-                  onChange={(e) => setRateType(e.target.value as RateType)}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <option value="tcmb">TCMB</option>
-                  <option value="spot">Spot</option>
-                  <option value="ziraat_buy">Ziraat Buy</option>
-                  <option value="bank_quote">Bank Quote</option>
-                </select>
-              </div>
-              <div className="col-span-2 flex justify-end gap-2 sm:col-span-5">
-                <button
-                  type="button"
-                  onClick={() => setShowRatesEditor(false)}
-                  className="px-2 py-1 text-xs text-slate-500"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-sky-500 px-3 py-1 text-xs font-bold text-slate-950"
-                >
-                  Save Today&apos;s Rates
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Add Investment Form (Buy/Sell + Commissions + Bank selector) */}
-          {showAddInv && (
-            <form
-              onSubmit={handleAddInvestment}
-              className="space-y-2.5 rounded-2xl border border-emerald-500/30 bg-slate-50 p-3.5 dark:bg-slate-950"
-            >
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <select
-                  value={invAsset}
-                  onChange={(e) => {
-                    const a = e.target.value as InvestmentAsset;
-                    setInvAsset(a);
-                    if (a === 'gold_gram') setInvUnitPrice(String(latestRate.gold_gram_try));
-                    else if (a === 'silver_gram')
-                      setInvUnitPrice(String(latestRate.silver_gram_try));
-                    else if (a === 'usd') setInvUnitPrice(String(latestRate.usd_try));
-                    else if (a === 'eur') setInvUnitPrice(String(latestRate.eur_try));
-                  }}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                >
-                  {Object.entries(INVESTMENT_ASSET_LABELS).map(([k, label]) => (
-                    <option key={k} value={k}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={invAction}
-                  onChange={(e) => setInvAction(e.target.value as InvestmentAction)}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <option value="buy">▲ Buy</option>
-                  <option value="sell">▼ Sell</option>
-                </select>
-
-                <input
-                  type="date"
-                  value={invDate}
-                  onChange={(e) => setInvDate(e.target.value)}
-                  className="col-span-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900 sm:col-span-1"
-                />
-
-                <input
-                  type="number"
-                  step="0.0001"
-                  placeholder="Quantity (e.g. 5.0)"
-                  value={invQty}
-                  onChange={(e) => setInvQty(e.target.value)}
-                  required
-                  className="tabular-nums rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="Unit price (TRY)"
-                  value={invUnitPrice}
-                  onChange={(e) => setInvUnitPrice(e.target.value)}
-                  required
-                  className="tabular-nums rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder={invAction === 'buy' ? 'Buy Commission + BSMV (₺)' : 'Sell Commission (₺)'}
-                  value={invCommission}
-                  onChange={(e) => setInvCommission(e.target.value)}
-                  className="tabular-nums rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-900"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <input
-                  type="text"
-                  list="inv-banks-list"
-                  placeholder="Bank (Ziraat Bank, DenizBank...)"
-                  value={invBank}
-                  onChange={(e) => setInvBank(e.target.value)}
-                  className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-900"
-                />
-                <datalist id="inv-banks-list">
-                  {knownBanks.map((b) => (
-                    <option key={b} value={b} />
-                  ))}
-                </datalist>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowAddInv(false)}
-                    className="px-2 py-1 text-xs text-slate-500"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950"
-                  >
-                    Save Transaction
-                  </button>
-                </div>
-              </div>
-            </form>
-          )}
-
-          {/* Nominal vs. Real (Inflation-Adjusted) P&L Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Return Basis
-            </span>
-            <div className="flex flex-wrap gap-1">
-              {(['nominal', ...INFLATION_SOURCES] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setReturnMode(mode)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                    returnMode === mode
-                      ? mode === 'nominal'
-                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
-                        : 'bg-amber-500 text-slate-950'
-                      : 'text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {mode === 'nominal' ? 'Nominal' : `Real (${INFLATION_SOURCE_LABELS[mode]})`}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {realPortfolio && !realPortfolio.hasInflationData && (
-            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-              No {INFLATION_SOURCE_LABELS[realPortfolio.source]} inflation rows found for your
-              holding dates yet — showing nominal cost until you log monthly rates below.
-            </p>
-          )}
-
-          {/* Portfolio Summary Totals (Buyback Value, Cost Basis, Unrealized P&L, Realized P&L) */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-[10px] font-bold uppercase text-slate-500">Buyback Value</p>
@@ -1149,61 +597,26 @@ export function WealthPage({
               />
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <p className="text-[10px] font-bold uppercase text-slate-500">
-                {realPortfolio
-                  ? `${INFLATION_SOURCE_LABELS[realPortfolio.source]}-Adj. Cost`
-                  : 'Open Cost + Fees'}
-              </p>
+              <p className="text-[10px] font-bold uppercase text-slate-500">Open Cost + Fees</p>
               <MaskedAmount
-                value={formatTry(
-                  Math.round(
-                    realPortfolio
-                      ? realPortfolio.totalAdjustedCostBasis
-                      : portfolio.totalPrincipalPaid
-                  )
-                )}
+                value={formatTry(Math.round(portfolio.totalPrincipalPaid))}
                 maskKey="wealth_invest"
                 privacy={privacy}
                 showToggle={false}
                 className="tabular-nums mt-0.5 text-base font-extrabold"
               />
-              {realPortfolio && realPortfolio.hasInflationData && (
-                <p className="tabular-nums text-[10px] text-amber-600 dark:text-amber-400">
-                  +{realPortfolio.cumulativeInflationPct.toFixed(1)}% CPI
-                </p>
-              )}
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
-              <p className="text-[10px] font-bold uppercase text-slate-500">
-                {realPortfolio
-                  ? `Real Unrealized`
-                  : 'Unrealized P&L'}
-              </p>
-              {(() => {
-                const displayPnL = realPortfolio
-                  ? realPortfolio.totalRealPnL
-                  : portfolio.totalNominalPnL;
-                const displayPct = realPortfolio
-                  ? realPortfolio.totalRealReturnPct
-                  : portfolio.totalNominalReturnPct;
-                return (
-                  <>
-                    <MaskedAmount
-                      value={formatTry(Math.round(displayPnL), { signed: true })}
-                      maskKey="wealth_invest"
-                      privacy={privacy}
-                      showToggle={false}
-                      className={`tabular-nums mt-0.5 text-base font-extrabold ${
-                        displayPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                      }`}
-                    />
-                    <p className="tabular-nums text-[10px] text-slate-400">
-                      {displayPct >= 0 ? '+' : ''}
-                      {displayPct.toFixed(1)}%
-                    </p>
-                  </>
-                );
-              })()}
+              <p className="text-[10px] font-bold uppercase text-slate-500">Unrealized P&amp;L</p>
+              <MaskedAmount
+                value={formatTry(Math.round(portfolio.totalNominalPnL), { signed: true })}
+                maskKey="wealth_invest"
+                privacy={privacy}
+                showToggle={false}
+                className={`tabular-nums mt-0.5 text-base font-extrabold ${
+                  portfolio.totalNominalPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'
+                }`}
+              />
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-[10px] font-bold uppercase text-slate-500">Realized P&amp;L</p>
@@ -1216,190 +629,47 @@ export function WealthPage({
                   portfolio.totalRealizedPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'
                 }`}
               />
-              <p className="tabular-nums text-[10px] text-slate-400">
-                All Fees ₺{Math.round(portfolio.totalCommissions)}
-              </p>
             </div>
           </div>
 
-          {/* Interactive SVG Price + Buy/Sell Marker Graph (Spec §9.9) */}
-          <InvestmentPriceChart
-            investments={investments}
-            marketRates={marketRates}
-            realizedPnLByTxId={portfolio.realizedPnLByTxId}
-          />
-
-          {/* Open Positions */}
           {portfolio.positions.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-500">
-              No open investment positions yet. Log a Gold, Silver, FX, Fund, or Stock trade above.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {portfolio.positions.map((pos) => {
-                const realPos = realPortfolio?.byAsset[pos.asset];
-                const displayPnL = realPos ? realPos.realPnL : pos.nominalPnL;
-                const displayReturnPct = realPos ? realPos.realReturnPct : pos.nominalReturnPct;
-
-                return (
-                  <div
-                    key={pos.asset}
-                    className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">
-                          {pos.label}
-                        </p>
-                        <p className="tabular-nums text-xs text-slate-500">
-                          Qty: <strong>{pos.quantity}</strong> · {pos.bank}
-                        </p>
-                      </div>
-                      <span
-                        className={`tabular-nums inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-xs font-bold ${
-                          displayPnL >= 0
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                        }`}
-                      >
-                        {displayPnL >= 0 ? (
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        ) : (
-                          <ArrowDownRight className="h-3.5 w-3.5" />
-                        )}
-                        {displayReturnPct.toFixed(1)}%
-                      </span>
-                    </div>
-
-                    <div className="mt-2.5 space-y-1 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Break-Even (incl. fee)</span>
-                        <span className="tabular-nums font-semibold">
-                          ₺{pos.breakEvenUnitPrice.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Eff. Bank Buyback</span>
-                        <span className="tabular-nums font-semibold">
-                          ₺{pos.effectiveBuybackUnitPrice.toFixed(2)}
-                        </span>
-                      </div>
-                      {pos.realizedPnL !== 0 && (
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">Realized P&amp;L</span>
-                          <span
-                            className={`tabular-nums font-semibold ${
-                              pos.realizedPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                            }`}
-                          >
-                            {formatTry(Math.round(pos.realizedPnL), { signed: true })}
-                          </span>
-                        </div>
-                      )}
-                      {realPos && realPos.monthsApplied > 0 && (
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">
-                            {INFLATION_SOURCE_LABELS[realPortfolio!.source]}-Adj. Basis (+
-                            {realPos.cumulativeInflationPct.toFixed(1)}%)
-                          </span>
-                          <span className="tabular-nums font-semibold text-amber-600 dark:text-amber-400">
-                            <MaskedAmount
-                              value={formatTry(Math.round(realPos.inflationAdjustedCostBasis))}
-                              maskKey="wealth_invest"
-                              privacy={privacy}
-                              showToggle={false}
-                            />
-                          </span>
-                        </div>
-                      )}
-                      <div className="flex justify-between border-t border-slate-200 pt-1 dark:border-slate-800">
-                        <span className="text-slate-500">
-                          {realPos
-                            ? `Real P&L (${INFLATION_SOURCE_LABELS[realPortfolio!.source]})`
-                            : 'Unrealized P&L'}
-                        </span>
-                        <MaskedAmount
-                          value={formatTry(Math.round(displayPnL), { signed: true })}
-                          maskKey="wealth_invest"
-                          privacy={privacy}
-                          showToggle={false}
-                          className={`tabular-nums font-bold ${
-                            displayPnL >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                          }`}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed border-amber-500/35 bg-amber-500/5 px-4 py-3 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">
+                Create asset-only investment accounts, track all 14 precious metals, or add custom
+                stock/fund labels on the dedicated Investments page.
+              </span>
+              <button
+                type="button"
+                onClick={onOpenInvestments}
+                className="font-extrabold text-amber-700 underline dark:text-amber-300"
+              >
+                Go to Investments →
+              </button>
             </div>
-          )}
-
-          {/* Recent Investment Ledger */}
-          {recentInvestments.length > 0 && (
-            <div className="border-t border-slate-100 pt-3 dark:border-slate-800/80">
-              <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Transaction Ledger (Buy &amp; Sell History)
-              </p>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {recentInvestments.map((tx) => {
-                  const realized = portfolio.realizedPnLByTxId[tx.id];
-                  return (
-                    <div
-                      key={tx.id}
-                      className="flex items-center justify-between gap-2 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span
-                          className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                            tx.action === 'buy'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                          }`}
-                        >
-                          {tx.action === 'buy' ? '▲ buy' : '▼ sell'}
-                        </span>
-                        <span className="font-bold">
-                          {tx.quantity} {INVESTMENT_ASSET_LABELS[tx.asset]}
-                        </span>
-                        <span className="ml-1.5 text-slate-400">
-                          {formatShortDate(tx.date)} · {tx.bank} · @₺{tx.unit_price}
-                          {tx.commission_fee > 0 ? ` (₺${tx.commission_fee} fee)` : ''}
-                        </span>
-                        {tx.action === 'sell' && realized !== undefined && (
-                          <span
-                            className={`ml-1.5 tabular-nums font-bold ${
-                              realized >= 0 ? 'text-emerald-500' : 'text-rose-500'
-                            }`}
-                          >
-                            [{formatTry(Math.round(realized), { signed: true })} P&amp;L]
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <MaskedAmount
-                          value={formatTry(Math.round(tx.total_paid))}
-                          maskKey="wealth_invest"
-                          privacy={privacy}
-                          showToggle={false}
-                          className="tabular-nums font-bold"
-                        />
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await deleteInvestment(tx.id);
-                            onNotify('Removed investment entry', 'info');
-                          }}
-                          className="text-slate-400 hover:text-rose-500"
-                          aria-label="Delete investment"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {portfolio.positions.slice(0, 6).map((pos) => (
+                <button
+                  key={pos.asset}
+                  type="button"
+                  onClick={onOpenInvestments}
+                  className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs transition hover:border-amber-500 dark:border-slate-800 dark:bg-slate-950"
+                >
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {pos.shortLabel}
+                  </span>
+                  <span className="tabular-nums text-slate-500">
+                    {pos.quantity} {pos.unitLabel}
+                  </span>
+                  <MaskedAmount
+                    value={formatTry(Math.round(pos.currentMarketValue))}
+                    maskKey="wealth_invest"
+                    privacy={privacy}
+                    showToggle={false}
+                    className="tabular-nums font-extrabold text-emerald-600 dark:text-emerald-400"
+                  />
+                </button>
+              ))}
             </div>
           )}
         </section>
@@ -1653,8 +923,8 @@ export function WealthPage({
               )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Powers compounded real-return P&amp;L on your investments. Log monthly rates after the
-              3rd/4th of each month (or via Gemini MCP).
+              Powers compounded real-return P&amp;L on your Investments page. Log monthly rates after
+              the 3rd/4th of each month (or via Gemini MCP).
             </p>
           </div>
           <button

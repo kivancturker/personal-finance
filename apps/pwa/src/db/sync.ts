@@ -311,6 +311,8 @@ export function buildConfigFromRows(
     saved_contacts: [...(DEFAULT_CONFIG.saved_contacts ?? [])],
     bank_spreads: { ...(DEFAULT_CONFIG.bank_spreads ?? {}) },
     bank_metal_quotes: { ...(DEFAULT_CONFIG.bank_metal_quotes ?? {}) },
+    custom_investment_assets: [...(DEFAULT_CONFIG.custom_investment_assets ?? [])],
+    asset_prices: { ...(DEFAULT_CONFIG.asset_prices ?? {}) },
   };
   if (!rows) return merged;
   for (const row of rows) {

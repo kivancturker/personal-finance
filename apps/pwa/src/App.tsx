@@ -20,6 +20,7 @@ import { useTheme } from './hooks/useTheme';
 import { AccountsPage } from './pages/AccountsPage';
 import { BusinessPage } from './pages/BusinessPage';
 import { HomePage } from './pages/HomePage';
+import { InvestmentsPage } from './pages/InvestmentsPage';
 import { LogPage, undoLoggedExpense, type LogPrefill } from './pages/LogPage';
 import { RecurringPage } from './pages/RecurringPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -43,9 +44,13 @@ const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
     title: 'Recurring & Subscriptions',
     subtitle: 'Rent, card-bound subscriptions & What-If Cancel simulator',
   },
+  investments: {
+    title: 'Investments & Assets',
+    subtitle: 'Asset-only investment accounts, 14 precious metals, FX & custom stocks/AI labels',
+  },
   wealth: {
-    title: 'Wealth, Taksit & Investments',
-    subtitle: 'Net worth, per-bank metal rates, buy/sell graph & card statements',
+    title: 'Wealth, Cards & Taksit',
+    subtitle: 'Net worth milestone, card statements, taksit drop-offs & inflation',
   },
   business: {
     title: 'Side-Business P&L',
@@ -378,8 +383,10 @@ export function App() {
             <AccountsPage
               accountBalances={data.accountBalances}
               income={data.income}
+              portfolio={data.portfolio}
               privacy={privacy}
               onLogMissingExpense={handleLogMissingExpense}
+              onOpenInvestments={() => setActiveTab('investments')}
               onNotify={notifyAndSync}
             />
           )}
@@ -397,24 +404,38 @@ export function App() {
             />
           )}
 
+          {activeTab === 'investments' && (
+            <InvestmentsPage
+              accounts={data.accounts}
+              investments={data.investments}
+              portfolio={data.portfolio}
+              marketRates={data.marketRates}
+              inflation={data.inflation}
+              latestRate={data.latestRate}
+              ziraatSpreadPct={data.config.ziraat_spread_pct}
+              bankSpreads={data.config.bank_spreads ?? {}}
+              bankMetalQuotes={data.config.bank_metal_quotes ?? {}}
+              customAssets={data.config.custom_investment_assets ?? []}
+              assetPrices={data.config.asset_prices ?? {}}
+              todayIso={data.todayIso}
+              privacy={privacy}
+              onNotify={notifyAndSync}
+            />
+          )}
+
           {activeTab === 'wealth' && (
             <WealthPage
               netWorth={data.netWorth}
               portfolio={data.portfolio}
               taksit={data.taksitSummary}
               cardForecasts={data.cardForecasts}
-              investments={data.investments}
-              marketRates={data.marketRates}
               inflation={data.inflation}
               inflationReminder={data.inflationReminder}
               accounts={data.accounts}
               latestRate={data.latestRate}
-              ziraatSpreadPct={data.config.ziraat_spread_pct}
-              bankSpreads={data.config.bank_spreads ?? {}}
-              bankMetalQuotes={data.config.bank_metal_quotes ?? {}}
               cycleMonth={data.cycle.cycleMonth}
-              todayIso={data.todayIso}
               privacy={privacy}
+              onOpenInvestments={() => setActiveTab('investments')}
               onNotify={notifyAndSync}
             />
           )}

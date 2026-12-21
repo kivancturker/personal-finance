@@ -1,10 +1,15 @@
 import {
+  BUILT_IN_ASSET_MAP,
+  CurrencySchema,
   InflationSourceSchema,
+  InvestmentActionSchema,
+  InvestmentAssetCategorySchema,
   RateTypeSchema,
   type Account,
   type BankMetalQuote,
   type BusinessEntry,
   type Currency,
+  type CustomInvestmentAsset,
   type Expense,
   type Goal,
   type Income,
@@ -356,7 +361,42 @@ const SaveBankMetalQuotesArgs = z.object({
   gold_sell_try: z.number().positive().optional(),
   silver_buy_try: z.number().positive().optional(),
   silver_sell_try: z.number().positive().optional(),
+  platinum_buy_try: z.number().positive().optional(),
+  platinum_sell_try: z.number().positive().optional(),
+  palladium_buy_try: z.number().positive().optional(),
+  palladium_sell_try: z.number().positive().optional(),
+  rhodium_buy_try: z.number().positive().optional(),
+  rhodium_sell_try: z.number().positive().optional(),
   source_note: z.string().default('Fetched by AI via MCP'),
+});
+
+const SaveCustomInvestmentAssetArgs = z.object({
+  id: z.string().min(1).optional(),
+  label: z.string().min(1),
+  symbol: z.string().min(1),
+  category: InvestmentAssetCategorySchema.default('stock'),
+  currency: CurrencySchema.default('TRY'),
+  unit_label: z.string().default('share'),
+  current_price: z.number().positive().optional(),
+  source_note: z.string().default('Created by AI via MCP'),
+});
+
+const LogInvestmentArgs = z.object({
+  asset: z.string().min(1),
+  action: InvestmentActionSchema,
+  quantity: z.number().positive(),
+  unit_price: z.number().positive(),
+  commission_fee: z.number().min(0).default(0),
+  account_name: z.string().min(1).optional(),
+  bank: z.string().min(1).default('Ziraat Bank'),
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  asset_label: z.string().optional(),
+  asset_category: InvestmentAssetCategorySchema.optional(),
+  notes: z.string().default(''),
+  is_private: z.boolean().default(false),
 });
 
 // ---------- MCP Tool Catalog (JSON Schema for tools/list) ----------
@@ -544,7 +584,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'save_bank_metal_quotes',
     description:
-      'Saves per-bank gold/silver buy & sell quotes (e.g. Ziraat Bank or DenizBank) into Config.bank_metal_quotes, tagged updated_by="ai" with source_note.',
+      'Saves per-bank precious metal buy & sell quotes (gold, silver, platinum, palladium, rhodium) into Config.bank_metal_quotes, tagged updated_by="ai" with source_note.',
     inputSchema: {
       type: 'object',
       required: ['bank_name'],
@@ -555,7 +595,64 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         gold_sell_try: { type: 'number', description: 'Bank gold selling price per gram in TRY.' },
         silver_buy_try: { type: 'number', description: 'Bank silver buyback price per gram in TRY.' },
         silver_sell_try: { type: 'number', description: 'Bank silver selling price per gram in TRY.' },
+        platinum_buy_try: { type: 'number', description: 'Bank platinum buyback price per gram in TRY.' },
+        platinum_sell_try: { type: 'number', description: 'Bank platinum selling price per gram in TRY.' },
+        palladium_buy_try: { type: 'number', description: 'Bank palladium buyback price per gram in TRY.' },
+        palladium_sell_try: { type: 'number', description: 'Bank palladium selling price per gram in TRY.' },
+        rhodium_buy_try: { type: 'number', description: 'Bank rhodium buyback price per gram in TRY.' },
+        rhodium_sell_try: { type: 'number', description: 'Bank rhodium selling price per gram in TRY.' },
         source_note: { type: 'string', description: 'Source citation.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_custom_investment_asset',
+    description:
+      'Creates or updates a custom stock, ETF, TEFAS fund, crypto, or bond label in Config.custom_investment_assets (with optional latest market price), stamped created_by/updated_by="ai".',
+    inputSchema: {
+      type: 'object',
+      required: ['label', 'symbol'],
+      properties: {
+        id: { type: 'string', description: 'Optional stable asset ID slug (auto-generated from category+symbol if omitted).' },
+        label: { type: 'string', description: 'Display name (e.g. Türk Hava Yolları, Apple Inc.).' },
+        symbol: { type: 'string', description: 'Ticker/code (e.g. THYAO, AAPL, AFT, VOO).' },
+        category: {
+          type: 'string',
+          enum: ['precious_metal', 'fx', 'stock', 'etf', 'fund', 'crypto', 'bond', 'other'],
+          description: 'Asset category (default stock).',
+        },
+        currency: { type: 'string', enum: ['TRY', 'USD', 'EUR'], description: 'Price currency (default TRY).' },
+        unit_label: { type: 'string', description: 'Unit name (share, lot, unit, coin).' },
+        current_price: { type: 'number', description: 'Optional latest unit price in asset currency.' },
+        source_note: { type: 'string', description: 'Source citation for the label or price.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'log_investment',
+    description:
+      'Logs a buy or sell investment trade (precious metal, FX, or custom stock/fund) into an investment account with provenance tagged created_by="ai".',
+    inputSchema: {
+      type: 'object',
+      required: ['asset', 'action', 'quantity', 'unit_price'],
+      properties: {
+        asset: { type: 'string', description: 'Built-in asset key (e.g. gold_gram, gold_quarter, platinum_gram, usd) or custom asset id (e.g. stock_thyao).' },
+        action: { type: 'string', enum: ['buy', 'sell'] },
+        quantity: { type: 'number', description: 'Quantity bought or sold.' },
+        unit_price: { type: 'number', description: 'Unit price in TRY.' },
+        commission_fee: { type: 'number', description: 'Commission + BSMV fee in TRY (default 0).' },
+        account_name: { type: 'string', description: 'Investment account name (e.g. DenizBank Yatırım, Midas).' },
+        bank: { type: 'string', description: 'Bank or broker name (default Ziraat Bank).' },
+        date: { type: 'string', description: 'Optional YYYY-MM-DD trade date (defaults to today TRT).' },
+        asset_label: { type: 'string', description: 'Optional human-readable label snapshot.' },
+        asset_category: {
+          type: 'string',
+          enum: ['precious_metal', 'fx', 'stock', 'etf', 'fund', 'crypto', 'bond', 'other'],
+        },
+        notes: { type: 'string', description: 'Optional trade note.' },
+        is_private: { type: 'boolean', description: 'Mark true to hide from future AI reads.' },
       },
       additionalProperties: false,
     },
@@ -763,6 +860,8 @@ export async function executeMcpTool(
         {
           bankSpreads: safe.config.bank_spreads,
           bankMetalQuotes: safe.config.bank_metal_quotes,
+          customAssets: safe.config.custom_investment_assets,
+          assetPrices: safe.config.asset_prices,
         }
       );
       const invMarketVal =
@@ -787,6 +886,8 @@ export async function executeMcpTool(
         {
           bankSpreads: safe.config.bank_spreads,
           bankMetalQuotes: safe.config.bank_metal_quotes,
+          customAssets: safe.config.custom_investment_assets,
+          assetPrices: safe.config.asset_prices,
         }
       );
 
@@ -1064,11 +1165,19 @@ export async function executeMcpTool(
         {
           bankSpreads: safe.config.bank_spreads,
           bankMetalQuotes: safe.config.bank_metal_quotes,
+          customAssets: safe.config.custom_investment_assets,
+          assetPrices: safe.config.asset_prices,
         }
       );
 
+      const investmentAccounts = safe.accounts
+        .filter((a) => a.account_type === 'investment' && a.status !== 'closed')
+        .map((a) => ({ account_name: a.account_name, bank_name: a.bank_name }));
+
       return {
         as_of: todayIso,
+        investment_accounts: investmentAccounts,
+        custom_investment_assets: safe.config.custom_investment_assets ?? [],
         latest_market_rate: latestRate,
         bank_metal_quotes: safe.config.bank_metal_quotes ?? {},
         portfolio: view,
@@ -1299,6 +1408,12 @@ export async function executeMcpTool(
         gold_sell_try: args.gold_sell_try ?? existingQuotes[bankKey]?.gold_sell_try,
         silver_buy_try: args.silver_buy_try ?? existingQuotes[bankKey]?.silver_buy_try,
         silver_sell_try: args.silver_sell_try ?? existingQuotes[bankKey]?.silver_sell_try,
+        platinum_buy_try: args.platinum_buy_try ?? existingQuotes[bankKey]?.platinum_buy_try,
+        platinum_sell_try: args.platinum_sell_try ?? existingQuotes[bankKey]?.platinum_sell_try,
+        palladium_buy_try: args.palladium_buy_try ?? existingQuotes[bankKey]?.palladium_buy_try,
+        palladium_sell_try: args.palladium_sell_try ?? existingQuotes[bankKey]?.palladium_sell_try,
+        rhodium_buy_try: args.rhodium_buy_try ?? existingQuotes[bankKey]?.rhodium_buy_try,
+        rhodium_sell_try: args.rhodium_sell_try ?? existingQuotes[bankKey]?.rhodium_sell_try,
         source_note: args.source_note,
         created_by: existingQuotes[bankKey]?.created_by ?? 'ai',
         updated_by: 'ai',
@@ -1327,6 +1442,112 @@ export async function executeMcpTool(
         bank_name: bankKey,
         quote: nextQuote,
         updated_by: 'ai',
+        synced_ids: res.synced_ids,
+      };
+    }
+
+    case 'save_custom_investment_asset': {
+      const args = SaveCustomInvestmentAssetArgs.parse(rawArgs);
+      const raw = await gateway.fetchBootstrap();
+      const existingList: CustomInvestmentAsset[] = [
+        ...(raw.Config?.custom_investment_assets ?? []),
+      ];
+      const updatedAt = now.toISOString();
+      const symbolUpper = args.symbol.trim().toUpperCase();
+      const slug =
+        args.id?.trim() ||
+        `${args.category}_${symbolUpper.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+
+      const prev = existingList.find(
+        (c) => c.id === slug || c.symbol.toUpperCase() === symbolUpper
+      );
+
+      const nextAsset: CustomInvestmentAsset = {
+        id: prev?.id ?? slug,
+        label: args.label.trim(),
+        symbol: symbolUpper,
+        category: args.category,
+        currency: args.currency,
+        unit_label: args.unit_label.trim() || 'share',
+        current_price: args.current_price ?? prev?.current_price,
+        price_updated_at: args.current_price ? todayIso : prev?.price_updated_at,
+        source_note: args.source_note,
+        created_by: prev?.created_by ?? 'ai',
+        updated_by: 'ai',
+      };
+
+      const nextList = prev
+        ? existingList.map((c) => (c.id === prev.id ? nextAsset : c))
+        : [...existingList, nextAsset];
+
+      const res = await gateway.pushMutations({
+        mutations: [
+          {
+            mutation_id: makeUuid(),
+            tab: 'Config',
+            action: 'upsert',
+            payload: {
+              key: 'custom_investment_assets',
+              value: nextList,
+              updated_at: updatedAt,
+            },
+          },
+        ],
+      });
+
+      return {
+        ok: res.ok,
+        asset: nextAsset,
+        created_by: nextAsset.created_by,
+        updated_by: 'ai',
+        synced_ids: res.synced_ids,
+      };
+    }
+
+    case 'log_investment': {
+      const args = LogInvestmentArgs.parse(rawArgs);
+      const id = makeUuid();
+      const updatedAt = now.toISOString();
+      const builtIn = BUILT_IN_ASSET_MAP[args.asset];
+      const totalPaid =
+        args.action === 'buy'
+          ? Math.round((args.quantity * args.unit_price + args.commission_fee) * 100) / 100
+          : Math.round(Math.max(0, args.quantity * args.unit_price - args.commission_fee) * 100) /
+            100;
+
+      const payload = {
+        id,
+        date: args.date ?? todayIso,
+        asset: args.asset,
+        action: args.action,
+        quantity: args.quantity,
+        unit_price: args.unit_price,
+        commission_fee: args.commission_fee,
+        total_paid: totalPaid,
+        bank: args.bank,
+        account_name: args.account_name ?? args.bank,
+        asset_label: args.asset_label ?? builtIn?.label ?? args.asset,
+        asset_category: args.asset_category ?? builtIn?.category ?? 'other',
+        notes: args.notes,
+        is_private: args.is_private,
+        created_by: 'ai',
+        updated_by: 'ai',
+        updated_at: updatedAt,
+      };
+
+      const res = await gateway.pushMutations({
+        mutations: [{ mutation_id: id, tab: 'Investments', action: 'upsert', payload }],
+      });
+
+      return {
+        ok: res.ok,
+        logged_id: id,
+        asset: payload.asset,
+        action: payload.action,
+        quantity: payload.quantity,
+        total_paid_try: totalPaid,
+        account_name: payload.account_name,
+        created_by: 'ai',
         synced_ids: res.synced_ids,
       };
     }

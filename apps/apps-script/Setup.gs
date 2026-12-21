@@ -127,6 +127,10 @@ const TAB_SCHEMA = {
     'updated_at',
     'created_by',
     'updated_by',
+    'account_name',
+    'asset_label',
+    'asset_category',
+    'notes',
   ],
   Goals: [
     'id',
@@ -244,6 +248,8 @@ const DEFAULT_CONFIG_ROWS = [
   ['saved_contacts', JSON.stringify([])],
   ['bank_spreads', JSON.stringify({ 'Ziraat Bank': 1.8, DenizBank: 2.0 })],
   ['bank_metal_quotes', JSON.stringify({})],
+  ['custom_investment_assets', JSON.stringify([])],
+  ['asset_prices', JSON.stringify({})],
 ];
 
 /**

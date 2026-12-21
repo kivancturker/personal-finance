@@ -38,6 +38,7 @@ import {
   isAccountActive,
   toIsoDate,
   type AccountBalance,
+  type PortfolioSummary,
 } from '../domain';
 import type { PrivacyMaskState } from '../hooks/usePrivacyMask';
 import {
@@ -49,8 +50,10 @@ import {
 interface AccountsPageProps {
   accountBalances: AccountBalance[];
   income: Income[];
+  portfolio: PortfolioSummary;
   privacy: PrivacyMaskState;
   onLogMissingExpense: (accountName: string, amount: number) => void;
+  onOpenInvestments: () => void;
   onNotify: (text: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -88,8 +91,10 @@ const ACCOUNT_TYPE_META: Record<
 export function AccountsPage({
   accountBalances,
   income,
+  portfolio,
   privacy,
   onLogMissingExpense,
+  onOpenInvestments,
   onNotify,
 }: AccountsPageProps) {
   const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null);
@@ -231,7 +236,10 @@ export function AccountsPage({
       bank_name: bankName.trim() || (accType === 'physical_cash' ? 'Wallet' : 'Bank'),
       account_type: accType,
       currency: editingAccount?.currency ?? 'TRY',
-      starting_balance: parseFloat(startingBalance.replace(',', '.')) || 0,
+      starting_balance:
+        accType === 'investment'
+          ? editingAccount?.starting_balance ?? 0
+          : parseFloat(startingBalance.replace(',', '.')) || 0,
       counts_in_net_worth: accType !== 'meal_card',
       statement_day: accType === 'credit_card' ? Number(statementDay) || 15 : null,
       due_day: accType === 'credit_card' ? Number(dueDay) || 25 : null,
@@ -392,28 +400,51 @@ export function AccountsPage({
           </div>
 
           <div className="text-right shrink-0">
-            <MaskedAmount
-              value={formatTry(Math.round(calculatedBalance))}
-              maskKey={`acc_${account.id}`}
-              privacy={privacy}
-              className={`tabular-nums text-lg font-extrabold ${
-                calculatedBalance < 0
-                  ? 'text-rose-500'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            />
+            {(() => {
+              const invStat =
+                account.account_type === 'investment'
+                  ? portfolio.byInvestmentAccount[account.account_name]
+                  : undefined;
+              const displayBalance =
+                account.account_type === 'investment'
+                  ? calculatedBalance + (invStat?.marketValue ?? 0)
+                  : calculatedBalance;
+              return (
+                <MaskedAmount
+                  value={formatTry(Math.round(displayBalance))}
+                  maskKey={`acc_${account.id}`}
+                  privacy={privacy}
+                  className={`tabular-nums text-lg font-extrabold ${
+                    displayBalance < 0
+                      ? 'text-rose-500'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                />
+              );
+            })()}
             <div className="mt-1.5 flex items-center justify-end gap-1">
-              {!isClosed && (
+              {!isClosed && account.account_type === 'investment' ? (
                 <button
                   type="button"
-                  onClick={() =>
-                    isSyncingThis ? setSyncingAccountId(null) : startBalanceSync(entry)
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-500 hover:text-slate-950 dark:text-emerald-300"
+                  onClick={onOpenInvestments}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-bold text-amber-700 transition hover:bg-amber-500 hover:text-slate-950 dark:text-amber-300"
                 >
-                  <RefreshCw className="h-3 w-3" />
-                  Check
+                  <TrendingUp className="h-3 w-3" />
+                  Assets →
                 </button>
+              ) : (
+                !isClosed && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isSyncingThis ? setSyncingAccountId(null) : startBalanceSync(entry)
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-bold text-emerald-700 transition hover:bg-emerald-500 hover:text-slate-950 dark:text-emerald-300"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Check
+                  </button>
+                )
               )}
               <button
                 type="button"
@@ -656,14 +687,20 @@ export function AccountsPage({
                   <option value="investment">Investment Account</option>
                   <option value="meal_card">Meal Card (Pluxee)</option>
                 </select>
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="Starting balance (negative for card debt)"
-                  value={startingBalance}
-                  onChange={(e) => setStartingBalance(e.target.value)}
-                  className="tabular-nums rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-950"
-                />
+                {accType === 'investment' ? (
+                  <div className="flex items-center rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                    No cash balance needed — holdings added on Investments page calculate its value.
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Starting balance (negative for card debt)"
+                    value={startingBalance}
+                    onChange={(e) => setStartingBalance(e.target.value)}
+                    className="tabular-nums rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-950"
+                  />
+                )}
                 <div>
                   <label className="text-[10px] font-bold uppercase text-slate-400">
                     Balance As-Of Date (Historical Anchor)

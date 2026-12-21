@@ -158,8 +158,18 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
       calculatePortfolioSummary(investments, latestRate, config.ziraat_spread_pct, {
         bankSpreads: config.bank_spreads,
         bankMetalQuotes: config.bank_metal_quotes,
+        customAssets: config.custom_investment_assets,
+        assetPrices: config.asset_prices,
       }),
-    [investments, latestRate, config.ziraat_spread_pct, config.bank_spreads, config.bank_metal_quotes]
+    [
+      investments,
+      latestRate,
+      config.ziraat_spread_pct,
+      config.bank_spreads,
+      config.bank_metal_quotes,
+      config.custom_investment_assets,
+      config.asset_prices,
+    ]
   );
 
   const taksitSummary = useMemo(

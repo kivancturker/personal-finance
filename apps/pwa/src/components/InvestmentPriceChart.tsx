@@ -1,11 +1,18 @@
 import { useMemo, useState } from 'react';
-import type { Investment, InvestmentAsset, MarketRate } from '@budget-os/shared';
-import { formatShortDate, formatTry, INVESTMENT_ASSET_LABELS } from '../domain';
+import {
+  BUILT_IN_ASSET_MAP,
+  type CustomInvestmentAsset,
+  type Investment,
+  type InvestmentAsset,
+  type MarketRate,
+} from '@budget-os/shared';
+import { formatShortDate, formatTry, resolveInvestmentAssetMeta } from '../domain';
 
 interface InvestmentPriceChartProps {
   investments: Investment[];
   marketRates: MarketRate[];
   realizedPnLByTxId: Record<string, number>;
+  customAssets?: CustomInvestmentAsset[];
 }
 
 interface ChartPoint {
@@ -18,8 +25,13 @@ interface ChartPoint {
 }
 
 function getRateForAsset(rate: MarketRate, asset: InvestmentAsset): number | null {
-  if (asset === 'gold_gram') return rate.gold_gram_try;
-  if (asset === 'silver_gram') return rate.silver_gram_try;
+  const builtIn = BUILT_IN_ASSET_MAP[asset];
+  if (builtIn?.goldGramEquivalent && rate.gold_gram_try > 0) {
+    return rate.gold_gram_try * builtIn.goldGramEquivalent;
+  }
+  if (builtIn?.silverGramEquivalent && rate.silver_gram_try > 0) {
+    return rate.silver_gram_try * builtIn.silverGramEquivalent;
+  }
   if (asset === 'usd') return rate.usd_try;
   if (asset === 'eur') return rate.eur_try;
   return null;
@@ -34,6 +46,7 @@ export function InvestmentPriceChart({
   investments,
   marketRates,
   realizedPnLByTxId,
+  customAssets,
 }: InvestmentPriceChartProps) {
   const assetsWithData = useMemo(() => {
     const set = new Set<InvestmentAsset>();
@@ -125,23 +138,30 @@ export function InvestmentPriceChart({
           Price &amp; Buy/Sell Markers
         </span>
         <div className="flex flex-wrap gap-1">
-          {assetsWithData.map((asset) => (
-            <button
-              key={asset}
-              type="button"
-              onClick={() => {
-                setSelectedAsset(asset);
-                setActivePointId(null);
-              }}
-              className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
-                activeAsset === asset
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-slate-900 dark:text-slate-300'
-              }`}
-            >
-              {INVESTMENT_ASSET_LABELS[asset]}
-            </button>
-          ))}
+          {assetsWithData.map((asset) => {
+            const txWithLabel = investments.find((t) => t.asset === asset && t.asset_label);
+            const meta = resolveInvestmentAssetMeta(asset, customAssets, {
+              label: txWithLabel?.asset_label,
+              category: txWithLabel?.asset_category,
+            });
+            return (
+              <button
+                key={asset}
+                type="button"
+                onClick={() => {
+                  setSelectedAsset(asset);
+                  setActivePointId(null);
+                }}
+                className={`rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+                  activeAsset === asset
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                {meta.shortLabel}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -156,7 +176,7 @@ export function InvestmentPriceChart({
               viewBox={`0 0 ${width} ${height}`}
               className="h-44 w-full min-w-[320px] select-none"
               role="img"
-              aria-label={`${INVESTMENT_ASSET_LABELS[activeAsset]} price history chart`}
+              aria-label={`${resolveInvestmentAssetMeta(activeAsset, customAssets).label} price history chart`}
             >
               {/* Grid lines */}
               {[0.2, 0.5, 0.8].map((t) => {

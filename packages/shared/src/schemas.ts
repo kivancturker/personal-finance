@@ -183,15 +183,78 @@ export const BusinessEntrySchema = z.object({
 });
 export type BusinessEntry = z.infer<typeof BusinessEntrySchema>;
 
-export const InvestmentAssetSchema = z.enum([
+export const InvestmentAssetCategorySchema = z.enum([
+  'precious_metal',
+  'fx',
+  'stock',
+  'etf',
+  'fund',
+  'crypto',
+  'bond',
+  'other',
+]);
+export type InvestmentAssetCategory = z.infer<typeof InvestmentAssetCategorySchema>;
+
+export const BuiltInInvestmentAssetSchema = z.enum([
+  // Precious Metals (Global bullion & Turkish Darphane formats)
   'gold_gram',
+  'gold_22k_gram',
+  'gold_quarter',
+  'gold_half',
+  'gold_full',
+  'gold_republic',
+  'gold_resat',
+  'gold_gremse',
+  'gold_ons',
   'silver_gram',
+  'silver_ons',
+  'platinum_gram',
+  'palladium_gram',
+  'rhodium_gram',
+  // Foreign Currencies (FX)
   'usd',
   'eur',
+  'gbp',
+  'chf',
+  'jpy',
+  // Legacy generic buckets
   'fund',
   'stock',
 ]);
+export type BuiltInInvestmentAsset = z.infer<typeof BuiltInInvestmentAssetSchema>;
+
+/**
+ * Supports all built-in precious metals & FX keys PLUS custom user/AI-created stock/ETF/fund/crypto IDs.
+ */
+export const InvestmentAssetSchema = z.string().min(1);
 export type InvestmentAsset = z.infer<typeof InvestmentAssetSchema>;
+
+export const CustomInvestmentAssetSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  symbol: z.string().default(''),
+  category: InvestmentAssetCategorySchema.default('stock'),
+  currency: CurrencySchema.default('TRY'),
+  unit_label: z.string().default('share'),
+  current_price: z.number().nonnegative().optional(),
+  price_updated_at: z.string().optional(),
+  source_note: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
+});
+export type CustomInvestmentAsset = z.infer<typeof CustomInvestmentAssetSchema>;
+
+export const AssetPriceQuoteSchema = z.object({
+  asset: z.string().min(1),
+  price: z.number().nonnegative(),
+  currency: CurrencySchema.default('TRY'),
+  date: z.string(),
+  source_note: z.string().optional(),
+  updated_at: z.string().optional(),
+  created_by: ProvenanceActorSchema.optional(),
+  updated_by: ProvenanceActorSchema.optional(),
+});
+export type AssetPriceQuote = z.infer<typeof AssetPriceQuoteSchema>;
 
 export const InvestmentActionSchema = z.enum(['buy', 'sell']);
 export type InvestmentAction = z.infer<typeof InvestmentActionSchema>;
@@ -211,6 +274,11 @@ export const InvestmentSchema = z.object({
   // V2 fields
   created_by: ProvenanceActorSchema.optional(),
   updated_by: ProvenanceActorSchema.optional(),
+  // V2.1 Investment Accounts & Custom Assets fields
+  account_name: z.string().optional(),
+  asset_label: z.string().optional(),
+  asset_category: InvestmentAssetCategorySchema.optional(),
+  notes: z.string().optional(),
 });
 export type Investment = z.infer<typeof InvestmentSchema>;
 
@@ -293,6 +361,12 @@ export const BankMetalQuoteSchema = z.object({
   gold_sell_try: z.number().nonnegative().optional(), // Bank's selling price (what you pay when buying)
   silver_buy_try: z.number().nonnegative().optional(),
   silver_sell_try: z.number().nonnegative().optional(),
+  platinum_buy_try: z.number().nonnegative().optional(),
+  platinum_sell_try: z.number().nonnegative().optional(),
+  palladium_buy_try: z.number().nonnegative().optional(),
+  palladium_sell_try: z.number().nonnegative().optional(),
+  rhodium_buy_try: z.number().nonnegative().optional(),
+  rhodium_sell_try: z.number().nonnegative().optional(),
   source_note: z.string().optional(),
   updated_at: z.string().optional(),
   created_by: ProvenanceActorSchema.optional(),
@@ -368,6 +442,9 @@ export const AppConfigSchema = z.object({
   saved_contacts: z.array(SavedContactSchema).optional(),
   bank_spreads: z.record(z.string(), z.number().min(0).max(20)).optional(),
   bank_metal_quotes: z.record(z.string(), BankMetalQuoteSchema).optional(),
+  // V2.1 Investment Catalog & Custom Asset Prices
+  custom_investment_assets: z.array(CustomInvestmentAssetSchema).optional(),
+  asset_prices: z.record(z.string(), AssetPriceQuoteSchema).optional(),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;
 

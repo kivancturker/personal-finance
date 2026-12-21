@@ -1,9 +1,12 @@
 import {
+  BUILT_IN_ASSET_MAP,
   DEFAULT_CONFIG,
   type AIVisibility,
   type AppConfig,
+  type AssetPriceQuote,
   type BankMetalQuote,
   type BootstrapPayload,
+  type CustomInvestmentAsset,
   type Investment,
   type InvestmentAsset,
   type MarketRate,
@@ -115,6 +118,12 @@ export function resolveConfig(rawConfig?: Partial<AppConfig>): AppConfig {
       ...(DEFAULT_CONFIG.bank_metal_quotes ?? {}),
       ...(rawConfig?.bank_metal_quotes ?? {}),
     },
+    custom_investment_assets:
+      rawConfig?.custom_investment_assets ?? DEFAULT_CONFIG.custom_investment_assets ?? [],
+    asset_prices: {
+      ...(DEFAULT_CONFIG.asset_prices ?? {}),
+      ...(rawConfig?.asset_prices ?? {}),
+    },
   };
 }
 
@@ -210,23 +219,59 @@ function getBuybackPrice(
   fallbackPrice: number,
   bankName?: string,
   bankSpreads?: Record<string, number>,
-  bankQuotes?: Record<string, BankMetalQuote>
+  bankQuotes?: Record<string, BankMetalQuote>,
+  customAssets?: CustomInvestmentAsset[],
+  assetPrices?: Record<string, AssetPriceQuote>
 ): number {
+  const toTry = (price: number, currency?: string) => {
+    if (currency === 'USD') return price * rate.usd_try;
+    if (currency === 'EUR') return price * rate.eur_try;
+    return price;
+  };
+
+  const direct = assetPrices?.[asset];
+  if (direct && direct.price > 0) {
+    return toTry(direct.price, direct.currency);
+  }
+
+  const builtIn = BUILT_IN_ASSET_MAP[asset];
   const bq = bankName ? bankQuotes?.[bankName] : undefined;
-  if (bq) {
-    if (asset === 'gold_gram' && bq.gold_buy_try && bq.gold_buy_try > 0) return bq.gold_buy_try;
-    if (asset === 'silver_gram' && bq.silver_buy_try && bq.silver_buy_try > 0) {
-      return bq.silver_buy_try;
+  if (bq && builtIn?.metalGroup) {
+    if (builtIn.metalGroup === 'gold' && bq.gold_buy_try && bq.gold_buy_try > 0) {
+      return bq.gold_buy_try * (builtIn.goldGramEquivalent ?? 1);
+    }
+    if (builtIn.metalGroup === 'silver' && bq.silver_buy_try && bq.silver_buy_try > 0) {
+      return bq.silver_buy_try * (builtIn.silverGramEquivalent ?? 1);
+    }
+    if (builtIn.metalGroup === 'platinum' && bq.platinum_buy_try && bq.platinum_buy_try > 0) {
+      return bq.platinum_buy_try;
+    }
+    if (builtIn.metalGroup === 'palladium' && bq.palladium_buy_try && bq.palladium_buy_try > 0) {
+      return bq.palladium_buy_try;
+    }
+    if (builtIn.metalGroup === 'rhodium' && bq.rhodium_buy_try && bq.rhodium_buy_try > 0) {
+      return bq.rhodium_buy_try;
     }
   }
 
+  const custom = customAssets?.find((c) => c.id === asset);
+  if (custom) {
+    if (custom.current_price && custom.current_price > 0) {
+      return toTry(custom.current_price, custom.currency);
+    }
+    return fallbackPrice;
+  }
+
   let spot = fallbackPrice;
-  if (asset === 'gold_gram') spot = rate.gold_gram_try;
-  else if (asset === 'silver_gram') spot = rate.silver_gram_try;
+  if (builtIn?.goldGramEquivalent) spot = rate.gold_gram_try * builtIn.goldGramEquivalent;
+  else if (builtIn?.silverGramEquivalent) spot = rate.silver_gram_try * builtIn.silverGramEquivalent;
   else if (asset === 'usd') spot = rate.usd_try;
   else if (asset === 'eur') spot = rate.eur_try;
 
-  if (asset === 'fund' || asset === 'stock' || rate.rate_type === 'ziraat_buy') {
+  const isSpreadAsset = Boolean(
+    builtIn?.goldGramEquivalent || builtIn?.silverGramEquivalent || asset === 'usd' || asset === 'eur'
+  );
+  if (!isSpreadAsset || rate.rate_type === 'ziraat_buy') {
     return spot;
   }
   const effectiveSpread =
@@ -250,6 +295,8 @@ export function buildRedactedPortfolioView(
   bankOptions?: {
     bankSpreads?: Record<string, number>;
     bankMetalQuotes?: Record<string, BankMetalQuote>;
+    customAssets?: CustomInvestmentAsset[];
+    assetPrices?: Record<string, AssetPriceQuote>;
   }
 ): RedactedPortfolioView {
   if (visibility === 'NONE') {
@@ -328,7 +375,9 @@ export function buildRedactedPortfolioView(
       st.lastPrice,
       st.bank,
       bankOptions?.bankSpreads,
-      bankOptions?.bankMetalQuotes
+      bankOptions?.bankMetalQuotes,
+      bankOptions?.customAssets,
+      bankOptions?.assetPrices
     );
     const mv = st.quantity * price;
     const pnl = mv - st.principal;

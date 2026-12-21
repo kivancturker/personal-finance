@@ -1,4 +1,236 @@
-import type { AppConfig, SheetTabName } from './schemas.js';
+import type {
+  AppConfig,
+  BuiltInInvestmentAsset,
+  InvestmentAssetCategory,
+  SheetTabName,
+} from './schemas.js';
+
+export interface BuiltInAssetMeta {
+  id: BuiltInInvestmentAsset;
+  label: string;
+  shortLabel: string;
+  symbol: string;
+  category: InvestmentAssetCategory;
+  unitLabel: string;
+  /** Pure 24K gram gold equivalent for Darphane coins & ounces (auto-derived from gold_gram) */
+  goldGramEquivalent?: number;
+  /** Gram silver equivalent (auto-derived from silver_gram) */
+  silverGramEquivalent?: number;
+  /** Precious metal quote bucket for per-bank buy/sell overrides */
+  metalGroup?: 'gold' | 'silver' | 'platinum' | 'palladium' | 'rhodium';
+}
+
+export const BUILT_IN_INVESTMENT_ASSETS: BuiltInAssetMeta[] = [
+  // Precious Metals — Gold (All Turkish bank & physical Darphane formats + Troy Ounce)
+  {
+    id: 'gold_gram',
+    label: 'Gold 24K (Gram / Has Altın)',
+    shortLabel: 'Gold 24K (g)',
+    symbol: 'XAU/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    goldGramEquivalent: 1,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_22k_gram',
+    label: 'Gold 22K (22 Ayar Gram)',
+    shortLabel: 'Gold 22K (g)',
+    symbol: 'XAU22/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    goldGramEquivalent: 0.916,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_quarter',
+    label: 'Quarter Gold (Çeyrek Altın)',
+    shortLabel: 'Çeyrek Altın',
+    symbol: 'ÇEYREK',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 1.6065,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_half',
+    label: 'Half Gold (Yarım Altın)',
+    shortLabel: 'Yarım Altın',
+    symbol: 'YARIM',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 3.213,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_full',
+    label: 'Full Gold (Tam / Ziynet Altın)',
+    shortLabel: 'Tam Altın',
+    symbol: 'TAM',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 6.426,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_republic',
+    label: 'Republic Gold (Cumhuriyet / Ata)',
+    shortLabel: 'Cumhuriyet',
+    symbol: 'ATA',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 6.615,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_resat',
+    label: 'Reşat Gold (Reşat Altın)',
+    shortLabel: 'Reşat Altın',
+    symbol: 'REŞAT',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 6.6,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_gremse',
+    label: "Gremse Gold (2.5'luk Altın)",
+    shortLabel: 'Gremse',
+    symbol: 'GREMSE',
+    category: 'precious_metal',
+    unitLabel: 'coin',
+    goldGramEquivalent: 16.065,
+    metalGroup: 'gold',
+  },
+  {
+    id: 'gold_ons',
+    label: 'Gold Ounce (Ons Altın / XAU)',
+    shortLabel: 'Gold Ons',
+    symbol: 'XAU',
+    category: 'precious_metal',
+    unitLabel: 'oz',
+    goldGramEquivalent: 31.1035,
+    metalGroup: 'gold',
+  },
+  // Precious Metals — Silver, Platinum, Palladium, Rhodium
+  {
+    id: 'silver_gram',
+    label: 'Silver (Gram / Gümüş)',
+    shortLabel: 'Silver (g)',
+    symbol: 'XAG/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    silverGramEquivalent: 1,
+    metalGroup: 'silver',
+  },
+  {
+    id: 'silver_ons',
+    label: 'Silver Ounce (Ons Gümüş / XAG)',
+    shortLabel: 'Silver Ons',
+    symbol: 'XAG',
+    category: 'precious_metal',
+    unitLabel: 'oz',
+    silverGramEquivalent: 31.1035,
+    metalGroup: 'silver',
+  },
+  {
+    id: 'platinum_gram',
+    label: 'Platinum (Gram / Platin)',
+    shortLabel: 'Platinum (g)',
+    symbol: 'XPT/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    metalGroup: 'platinum',
+  },
+  {
+    id: 'palladium_gram',
+    label: 'Palladium (Gram / Paladyum)',
+    shortLabel: 'Palladium (g)',
+    symbol: 'XPD/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    metalGroup: 'palladium',
+  },
+  {
+    id: 'rhodium_gram',
+    label: 'Rhodium (Gram / Rodyum)',
+    shortLabel: 'Rhodium (g)',
+    symbol: 'XRH/g',
+    category: 'precious_metal',
+    unitLabel: 'g',
+    metalGroup: 'rhodium',
+  },
+  // Foreign Currencies (FX)
+  {
+    id: 'usd',
+    label: 'US Dollar (USD)',
+    shortLabel: 'USD',
+    symbol: 'USD',
+    category: 'fx',
+    unitLabel: '$',
+  },
+  {
+    id: 'eur',
+    label: 'Euro (EUR)',
+    shortLabel: 'EUR',
+    symbol: 'EUR',
+    category: 'fx',
+    unitLabel: '€',
+  },
+  {
+    id: 'gbp',
+    label: 'British Pound (GBP)',
+    shortLabel: 'GBP',
+    symbol: 'GBP',
+    category: 'fx',
+    unitLabel: '£',
+  },
+  {
+    id: 'chf',
+    label: 'Swiss Franc (CHF)',
+    shortLabel: 'CHF',
+    symbol: 'CHF',
+    category: 'fx',
+    unitLabel: 'CHF',
+  },
+  {
+    id: 'jpy',
+    label: 'Japanese Yen (JPY)',
+    shortLabel: 'JPY',
+    symbol: 'JPY',
+    category: 'fx',
+    unitLabel: '¥',
+  },
+  // Legacy generic buckets
+  {
+    id: 'fund',
+    label: 'Investment Fund (Generic)',
+    shortLabel: 'Fund',
+    symbol: 'FUND',
+    category: 'fund',
+    unitLabel: 'unit',
+  },
+  {
+    id: 'stock',
+    label: 'Stock / ETF (Generic)',
+    shortLabel: 'Stock',
+    symbol: 'STK',
+    category: 'stock',
+    unitLabel: 'share',
+  },
+];
+
+export const BUILT_IN_ASSET_MAP: Record<string, BuiltInAssetMeta> = Object.fromEntries(
+  BUILT_IN_INVESTMENT_ASSETS.map((item) => [item.id, item])
+);
+
+export const PRECIOUS_METAL_ASSETS = BUILT_IN_INVESTMENT_ASSETS.filter(
+  (a) => a.category === 'precious_metal'
+);
+
+export const FX_INVESTMENT_ASSETS = BUILT_IN_INVESTMENT_ASSETS.filter(
+  (a) => a.category === 'fx'
+);
 
 export const DEFAULT_CONFIG: AppConfig = {
   cycle_start_day: 5,
@@ -39,6 +271,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     DenizBank: 2.0,
   },
   bank_metal_quotes: {},
+  custom_investment_assets: [],
+  asset_prices: {},
 };
 
 export const TAB_HEADERS: Record<SheetTabName, string[]> = {
@@ -171,6 +405,11 @@ export const TAB_HEADERS: Record<SheetTabName, string[]> = {
     // V2 columns
     'created_by',
     'updated_by',
+    // V2.1 columns
+    'account_name',
+    'asset_label',
+    'asset_category',
+    'notes',
   ],
   Goals: [
     'id',

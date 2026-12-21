@@ -1,13 +1,19 @@
-import type {
-  Account,
-  BankMetalQuote,
-  Expense,
-  Goal,
-  Installment,
-  Investment,
-  InvestmentAsset,
-  MarketRate,
-  Recurring,
+import {
+  BUILT_IN_ASSET_MAP,
+  BUILT_IN_INVESTMENT_ASSETS,
+  type Account,
+  type AssetPriceQuote,
+  type BankMetalQuote,
+  type Currency,
+  type CustomInvestmentAsset,
+  type Expense,
+  type Goal,
+  type Installment,
+  type Investment,
+  type InvestmentAsset,
+  type InvestmentAssetCategory,
+  type MarketRate,
+  type Recurring,
 } from '@budget-os/shared';
 import { isAccountActive, type AccountBalance } from './balances';
 import { resolveGoalAmount } from './budget';
@@ -23,42 +29,120 @@ import {
 // Türkiye credit card revolving interest tax multiplier: 15% KKDF + 15% BSMV = ×1.30
 export const TR_CARD_TAX_MULTIPLIER = 1.3;
 
-// ---------- Investments, Buy/Sell Commissions & Per-Bank Metal Prices (Spec §4.5 + §9.9) ----------
+// ---------- Investments, Buy/Sell Commissions, Precious Metals & Custom Assets (Spec §4.5 + §9.9) ----------
 
-export const INVESTMENT_ASSET_LABELS: Record<InvestmentAsset, string> = {
-  gold_gram: 'Gold (Gram)',
-  silver_gram: 'Silver (Gram)',
-  usd: 'USD',
-  eur: 'EUR',
-  fund: 'Investment Fund',
-  stock: 'Stock / ETF',
-};
+export const INVESTMENT_ASSET_LABELS: Record<string, string> = Object.fromEntries(
+  BUILT_IN_INVESTMENT_ASSETS.map((item) => [item.id, item.label])
+);
+
+export interface ResolvedAssetMeta {
+  id: string;
+  label: string;
+  shortLabel: string;
+  symbol: string;
+  category: InvestmentAssetCategory;
+  unitLabel: string;
+  currency: Currency;
+  goldGramEquivalent?: number;
+  silverGramEquivalent?: number;
+  metalGroup?: 'gold' | 'silver' | 'platinum' | 'palladium' | 'rhodium';
+  isCustom: boolean;
+  customAsset?: CustomInvestmentAsset;
+}
+
+export function resolveInvestmentAssetMeta(
+  assetId: string,
+  customAssets?: CustomInvestmentAsset[],
+  fallback?: { label?: string; category?: InvestmentAssetCategory }
+): ResolvedAssetMeta {
+  const builtIn = BUILT_IN_ASSET_MAP[assetId];
+  if (builtIn) {
+    return {
+      id: builtIn.id,
+      label: builtIn.label,
+      shortLabel: builtIn.shortLabel,
+      symbol: builtIn.symbol,
+      category: builtIn.category,
+      unitLabel: builtIn.unitLabel,
+      currency: 'TRY',
+      goldGramEquivalent: builtIn.goldGramEquivalent,
+      silverGramEquivalent: builtIn.silverGramEquivalent,
+      metalGroup: builtIn.metalGroup,
+      isCustom: false,
+    };
+  }
+
+  const custom = customAssets?.find((c) => c.id === assetId);
+  if (custom) {
+    return {
+      id: custom.id,
+      label: custom.label,
+      shortLabel: custom.symbol || custom.label,
+      symbol: custom.symbol || custom.label.slice(0, 8).toUpperCase(),
+      category: custom.category,
+      unitLabel: custom.unit_label || 'share',
+      currency: custom.currency ?? 'TRY',
+      isCustom: true,
+      customAsset: custom,
+    };
+  }
+
+  const label = fallback?.label?.trim() || assetId;
+  return {
+    id: assetId,
+    label,
+    shortLabel: label,
+    symbol: label.slice(0, 8).toUpperCase(),
+    category: fallback?.category ?? 'other',
+    unitLabel: 'unit',
+    currency: 'TRY',
+    isCustom: true,
+  };
+}
 
 export function getSpotUnitPriceTry(
   asset: InvestmentAsset,
   latestRate: MarketRate,
-  fallbackUnitPrice = 0
+  fallbackUnitPrice = 0,
+  options?: {
+    customAssets?: CustomInvestmentAsset[];
+    assetPrices?: Record<string, AssetPriceQuote>;
+  }
 ): number {
+  const quote = options?.assetPrices?.[asset];
+  if (quote && Number(quote.price) > 0) {
+    return convertToTry(Number(quote.price), quote.currency ?? 'TRY', latestRate);
+  }
+
+  const custom = options?.customAssets?.find((c) => c.id === asset);
+  if (custom && Number(custom.current_price) > 0) {
+    return convertToTry(Number(custom.current_price), custom.currency ?? 'TRY', latestRate);
+  }
+
+  const builtIn = BUILT_IN_ASSET_MAP[asset];
+  if (builtIn?.goldGramEquivalent) {
+    return latestRate.gold_gram_try * builtIn.goldGramEquivalent;
+  }
+  if (builtIn?.silverGramEquivalent) {
+    return latestRate.silver_gram_try * builtIn.silverGramEquivalent;
+  }
+
   switch (asset) {
-    case 'gold_gram':
-      return latestRate.gold_gram_try;
-    case 'silver_gram':
-      return latestRate.silver_gram_try;
     case 'usd':
       return latestRate.usd_try;
     case 'eur':
       return latestRate.eur_try;
-    case 'fund':
-    case 'stock':
+    default:
       return fallbackUnitPrice;
   }
 }
 
 /**
  * Effective Buyback Unit Price (Spec §4.5 + §9.9):
- * 1. If a bank-specific direct quote exists for gold/silver (`bankMetalQuotes[bankName]`), use its `*_buy_try`.
- * 2. Else if `Market_Rates.rate_type === 'ziraat_buy'` (or matching `'bank_quote'`), use directly.
- * 3. Otherwise apply `spot_price * (1 - spreadPct / 100)` using per-bank spread from `bankSpreads` or `ziraatSpreadPct`.
+ * 1. If a bank-specific direct quote exists for gold/silver/platinum/palladium/rhodium, use its `*_buy_try` (scaled for coins/ounces).
+ * 2. If an explicit `assetPrices[asset]` or custom asset `current_price` exists, return it in TRY.
+ * 3. Else if `Market_Rates.rate_type === 'ziraat_buy'` (or matching `'bank_quote'`), use directly.
+ * 4. Otherwise apply `spot_price * (1 - spreadPct / 100)` for bank metals & USD/EUR using per-bank spread.
  */
 export function getEffectiveBuybackPrice(
   asset: InvestmentAsset,
@@ -69,32 +153,67 @@ export function getEffectiveBuybackPrice(
     bankName?: string;
     bankSpreads?: Record<string, number>;
     bankMetalQuotes?: Record<string, BankMetalQuote>;
+    customAssets?: CustomInvestmentAsset[];
+    assetPrices?: Record<string, AssetPriceQuote>;
   }
 ): number {
+  const builtIn = BUILT_IN_ASSET_MAP[asset];
   const bankName = options?.bankName?.trim();
   const bankQuote = bankName ? options?.bankMetalQuotes?.[bankName] : undefined;
 
-  if (bankQuote) {
-    if (asset === 'gold_gram' && bankQuote.gold_buy_try && bankQuote.gold_buy_try > 0) {
-      return bankQuote.gold_buy_try;
+  // Direct per-asset quote override (e.g. exact Çeyrek, Platinum, GBP, or stock price)
+  const directQuote = options?.assetPrices?.[asset];
+  if (directQuote && Number(directQuote.price) > 0) {
+    return convertToTry(Number(directQuote.price), directQuote.currency ?? 'TRY', latestRate);
+  }
+
+  // Per-bank precious metal buyback quotes
+  if (bankQuote && builtIn?.metalGroup) {
+    if (builtIn.metalGroup === 'gold' && Number(bankQuote.gold_buy_try) > 0) {
+      return Number(bankQuote.gold_buy_try) * (builtIn.goldGramEquivalent ?? 1);
     }
-    if (asset === 'silver_gram' && bankQuote.silver_buy_try && bankQuote.silver_buy_try > 0) {
-      return bankQuote.silver_buy_try;
+    if (builtIn.metalGroup === 'silver' && Number(bankQuote.silver_buy_try) > 0) {
+      return Number(bankQuote.silver_buy_try) * (builtIn.silverGramEquivalent ?? 1);
+    }
+    if (builtIn.metalGroup === 'platinum' && Number(bankQuote.platinum_buy_try) > 0) {
+      return Number(bankQuote.platinum_buy_try);
+    }
+    if (builtIn.metalGroup === 'palladium' && Number(bankQuote.palladium_buy_try) > 0) {
+      return Number(bankQuote.palladium_buy_try);
+    }
+    if (builtIn.metalGroup === 'rhodium' && Number(bankQuote.rhodium_buy_try) > 0) {
+      return Number(bankQuote.rhodium_buy_try);
     }
   }
 
-  const spot = getSpotUnitPriceTry(asset, latestRate, fallbackUnitPrice);
-  if (asset === 'fund' || asset === 'stock') return spot;
+  // Custom stocks / funds / ETFs / crypto use their live/saved price directly (no gold bank spread)
+  const custom = options?.customAssets?.find((c) => c.id === asset);
+  if (custom) {
+    if (Number(custom.current_price) > 0) {
+      return convertToTry(Number(custom.current_price), custom.currency ?? 'TRY', latestRate);
+    }
+    return fallbackUnitPrice;
+  }
+
+  const spot = getSpotUnitPriceTry(asset, latestRate, fallbackUnitPrice, options);
+  const isSpreadAsset = Boolean(
+    builtIn?.goldGramEquivalent ||
+      builtIn?.silverGramEquivalent ||
+      asset === 'usd' ||
+      asset === 'eur'
+  );
+  if (!isSpreadAsset) return spot;
+
   if (latestRate.rate_type === 'ziraat_buy') return spot;
   if (
     latestRate.rate_type === 'bank_quote' &&
     (!bankName || !latestRate.bank_name || latestRate.bank_name === bankName)
   ) {
-    if (asset === 'gold_gram' && latestRate.gold_buy_try && latestRate.gold_buy_try > 0) {
-      return latestRate.gold_buy_try;
+    if (builtIn?.goldGramEquivalent && Number(latestRate.gold_buy_try) > 0) {
+      return Number(latestRate.gold_buy_try) * builtIn.goldGramEquivalent;
     }
-    if (asset === 'silver_gram' && latestRate.silver_buy_try && latestRate.silver_buy_try > 0) {
-      return latestRate.silver_buy_try;
+    if (builtIn?.silverGramEquivalent && Number(latestRate.silver_buy_try) > 0) {
+      return Number(latestRate.silver_buy_try) * builtIn.silverGramEquivalent;
     }
     return spot;
   }
@@ -110,7 +229,12 @@ export function getEffectiveBuybackPrice(
 export interface InvestmentPosition {
   asset: InvestmentAsset;
   label: string;
+  shortLabel: string;
+  symbol: string;
+  category: InvestmentAssetCategory;
+  unitLabel: string;
   bank: string; // Primary bank holding this asset (or comma-joined if multiple)
+  accountNames: string[]; // Investment accounts holding this asset
   quantity: number;
   totalPrincipalPaid: number; // includes buy commissions for remaining quantity
   totalCommissions: number; // buy + sell commissions for this asset
@@ -123,6 +247,15 @@ export interface InvestmentPosition {
   earliestBuyDate: string;
 }
 
+export interface InvestmentAccountPortfolioStat {
+  accountName: string;
+  marketValue: number;
+  principalPaid: number;
+  unrealizedPnL: number;
+  realizedPnL: number;
+  assetCount: number;
+}
+
 export interface PortfolioSummary {
   positions: InvestmentPosition[];
   totalPrincipalPaid: number;
@@ -132,6 +265,7 @@ export interface PortfolioSummary {
   totalRealizedPnL: number; // Total Realized P&L (including fully closed assets)
   totalNominalReturnPct: number;
   realizedPnLByTxId: Record<string, number>;
+  byInvestmentAccount: Record<string, InvestmentAccountPortfolioStat>;
 }
 
 export function calculatePortfolioSummary(
@@ -141,6 +275,8 @@ export function calculatePortfolioSummary(
   bankOptions?: {
     bankSpreads?: Record<string, number>;
     bankMetalQuotes?: Record<string, BankMetalQuote>;
+    customAssets?: CustomInvestmentAsset[];
+    assetPrices?: Record<string, AssetPriceQuote>;
   }
 ): PortfolioSummary {
   const sorted = [...investments].sort((a, b) => a.date.localeCompare(b.date));
@@ -152,8 +288,11 @@ export function calculatePortfolioSummary(
       commissions: number;
       realizedPnL: number;
       lastUnitPrice: number;
+      lastLabel?: string;
+      lastCategory?: InvestmentAssetCategory;
       earliestBuyDate: string;
       banks: Map<string, number>;
+      accounts: Map<string, { quantity: number; principal: number; realizedPnL: number; bank: string }>;
     }
   >();
 
@@ -163,33 +302,53 @@ export function calculatePortfolioSummary(
 
   for (const tx of sorted) {
     const bankName = tx.bank?.trim() || 'Ziraat Bank';
+    const accountName = tx.account_name?.trim() || bankName;
     const entry = accMap.get(tx.asset) ?? {
       quantity: 0,
       principal: 0,
       commissions: 0,
       realizedPnL: 0,
-      lastUnitPrice: tx.unit_price,
+      lastUnitPrice: Number(tx.unit_price) || 0,
+      lastLabel: tx.asset_label,
+      lastCategory: tx.asset_category,
       earliestBuyDate: tx.date,
       banks: new Map<string, number>(),
+      accounts: new Map(),
     };
 
-    entry.lastUnitPrice = tx.unit_price;
-    const comm = tx.commission_fee ?? 0;
+    const qty = Number(tx.quantity) || 0;
+    const unitPrice = Number(tx.unit_price) || 0;
+    const comm = Number(tx.commission_fee) || 0;
+    const totalPaid = Number(tx.total_paid) || 0;
+
+    entry.lastUnitPrice = unitPrice;
+    if (tx.asset_label) entry.lastLabel = tx.asset_label;
+    if (tx.asset_category) entry.lastCategory = tx.asset_category;
     entry.commissions += comm;
     totalAllCommissions += comm;
 
+    const accSlot = entry.accounts.get(accountName) ?? {
+      quantity: 0,
+      principal: 0,
+      realizedPnL: 0,
+      bank: bankName,
+    };
+
     if (tx.action === 'buy') {
       if (entry.quantity <= 0.000001) entry.earliestBuyDate = tx.date;
-      const buyCost = tx.total_paid > 0 ? tx.total_paid : tx.quantity * tx.unit_price + comm;
-      entry.quantity += tx.quantity;
+      const buyCost = totalPaid > 0 ? totalPaid : qty * unitPrice + comm;
+      entry.quantity += qty;
       entry.principal += buyCost;
-      entry.banks.set(bankName, (entry.banks.get(bankName) ?? 0) + tx.quantity);
+      entry.banks.set(bankName, (entry.banks.get(bankName) ?? 0) + qty);
+      accSlot.quantity += qty;
+      accSlot.principal += buyCost;
+      accSlot.bank = bankName;
     } else if (tx.action === 'sell') {
-      const sellQty = entry.quantity > 0 ? Math.min(entry.quantity, tx.quantity) : 0;
+      const sellQty = entry.quantity > 0 ? Math.min(entry.quantity, qty) : 0;
       const avgUnitCost = entry.quantity > 0 ? entry.principal / entry.quantity : 0;
       const costBasisSold = avgUnitCost * sellQty;
       // Net sell proceeds subtract sell commission
-      const grossProceeds = tx.quantity * tx.unit_price;
+      const grossProceeds = qty * unitPrice;
       const netProceeds = Math.max(0, grossProceeds - comm);
       const txRealized = netProceeds - costBasisSold;
 
@@ -204,20 +363,72 @@ export function calculatePortfolioSummary(
         const prevBankQty = entry.banks.get(bankName) ?? 0;
         entry.banks.set(bankName, Math.max(0, prevBankQty - sellQty));
       }
+
+      const accSellQty = accSlot.quantity > 0 ? Math.min(accSlot.quantity, qty) : 0;
+      const accAvgCost = accSlot.quantity > 0 ? accSlot.principal / accSlot.quantity : avgUnitCost;
+      const accCostSold = accAvgCost * accSellQty;
+      accSlot.quantity = Math.max(0, accSlot.quantity - accSellQty);
+      accSlot.principal = Math.max(0, accSlot.principal - accCostSold);
+      accSlot.realizedPnL += txRealized;
     }
 
+    entry.accounts.set(accountName, accSlot);
     accMap.set(tx.asset, entry);
   }
 
   const positions: InvestmentPosition[] = [];
+  const byInvestmentAccount: Record<string, InvestmentAccountPortfolioStat> = {};
   let totalPrincipalPaid = 0;
   let totalMarketValue = 0;
 
+  const ensureAccountStat = (name: string) => {
+    if (!byInvestmentAccount[name]) {
+      byInvestmentAccount[name] = {
+        accountName: name,
+        marketValue: 0,
+        principalPaid: 0,
+        unrealizedPnL: 0,
+        realizedPnL: 0,
+        assetCount: 0,
+      };
+    }
+    return byInvestmentAccount[name];
+  };
+
   for (const [asset, st] of accMap.entries()) {
+    // Accumulate realized P&L per investment account even for fully closed positions
+    for (const [accName, slot] of st.accounts.entries()) {
+      const stat = ensureAccountStat(accName);
+      stat.realizedPnL += slot.realizedPnL;
+      if (slot.quantity > 0.000001) {
+        const slotPrice = getEffectiveBuybackPrice(
+          asset,
+          latestRate,
+          ziraatSpreadPct,
+          st.lastUnitPrice,
+          {
+            bankName: slot.bank,
+            bankSpreads: bankOptions?.bankSpreads,
+            bankMetalQuotes: bankOptions?.bankMetalQuotes,
+            customAssets: bankOptions?.customAssets,
+            assetPrices: bankOptions?.assetPrices,
+          }
+        );
+        const slotMv = slot.quantity * slotPrice;
+        stat.marketValue += slotMv;
+        stat.principalPaid += slot.principal;
+        stat.unrealizedPnL += slotMv - slot.principal;
+        stat.assetCount += 1;
+      }
+    }
+
     if (st.quantity <= 0.000001) continue;
 
     // Weight market value across banks if held at multiple banks (e.g. Ziraat + DenizBank)
     const activeBanks = Array.from(st.banks.entries()).filter(([, q]) => q > 0.000001);
+    const activeAccountNames = Array.from(st.accounts.entries())
+      .filter(([, s]) => s.quantity > 0.000001)
+      .map(([name]) => name);
     let currentMarketValue = 0;
     let primaryBank = 'Ziraat Bank';
 
@@ -236,6 +447,8 @@ export function calculatePortfolioSummary(
             bankName: bName,
             bankSpreads: bankOptions?.bankSpreads,
             bankMetalQuotes: bankOptions?.bankMetalQuotes,
+            customAssets: bankOptions?.customAssets,
+            assetPrices: bankOptions?.assetPrices,
           }
         );
         currentMarketValue += scaledQty * bPrice;
@@ -251,6 +464,11 @@ export function calculatePortfolioSummary(
       currentMarketValue = st.quantity * price;
     }
 
+    const meta = resolveInvestmentAssetMeta(asset, bankOptions?.customAssets, {
+      label: st.lastLabel,
+      category: st.lastCategory,
+    });
+
     const effectiveBuybackUnitPrice = currentMarketValue / st.quantity;
     const breakEvenUnitPrice = st.principal / st.quantity;
     const nominalPnL = currentMarketValue - st.principal;
@@ -259,8 +477,13 @@ export function calculatePortfolioSummary(
 
     positions.push({
       asset,
-      label: INVESTMENT_ASSET_LABELS[asset],
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      symbol: meta.symbol,
+      category: meta.category,
+      unitLabel: meta.unitLabel,
       bank: primaryBank,
+      accountNames: activeAccountNames.length > 0 ? activeAccountNames : [primaryBank],
       quantity: Math.round(st.quantity * 10000) / 10000,
       totalPrincipalPaid: st.principal,
       totalCommissions: st.commissions,
@@ -292,6 +515,7 @@ export function calculatePortfolioSummary(
     totalRealizedPnL,
     totalNominalReturnPct,
     realizedPnLByTxId,
+    byInvestmentAccount,
   };
 }
 

@@ -1,6 +1,7 @@
 import {
   Briefcase,
   CalendarDays,
+  Coins,
   Home,
   Moon,
   PlusCircle,
@@ -47,7 +48,8 @@ const DAILY_ITEMS: NavItem[] = [
 ];
 
 const WEALTH_ITEMS: NavItem[] = [
-  { id: 'wealth', label: 'Wealth & Taksit', description: '₺100k goal, Gold & BNPL', icon: TrendingUp },
+  { id: 'investments', label: 'Investments', description: 'Accounts, metals & stocks', icon: Coins },
+  { id: 'wealth', label: 'Wealth & Taksit', description: '₺100k goal, cards & BNPL', icon: TrendingUp },
   { id: 'business', label: 'Side-Business', description: 'Isolated venture P&L', icon: Briefcase },
   { id: 'wishlist', label: 'Want-to-Buy', description: 'Need/Want & cooldowns', icon: Sparkles },
   { id: 'settings', label: 'Settings', description: 'Sheets sync & AI privacy', icon: Settings },
