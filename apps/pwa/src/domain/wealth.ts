@@ -155,6 +155,7 @@ export function getEffectiveBuybackPrice(
     bankMetalQuotes?: Record<string, BankMetalQuote>;
     customAssets?: CustomInvestmentAsset[];
     assetPrices?: Record<string, AssetPriceQuote>;
+    hasMarketRates?: boolean;
   }
 ): number {
   const builtIn = BUILT_IN_ASSET_MAP[asset];
@@ -192,6 +193,11 @@ export function getEffectiveBuybackPrice(
     if (Number(custom.current_price) > 0) {
       return convertToTry(Number(custom.current_price), custom.currency ?? 'TRY', latestRate);
     }
+    return fallbackUnitPrice;
+  }
+
+  // Never value user positions against stale hardcoded fallback rates when Market_Rates tab is empty
+  if (options?.hasMarketRates === false) {
     return fallbackUnitPrice;
   }
 
@@ -277,6 +283,7 @@ export function calculatePortfolioSummary(
     bankMetalQuotes?: Record<string, BankMetalQuote>;
     customAssets?: CustomInvestmentAsset[];
     assetPrices?: Record<string, AssetPriceQuote>;
+    hasMarketRates?: boolean;
   }
 ): PortfolioSummary {
   const sorted = [...investments].sort((a, b) => a.date.localeCompare(b.date));
@@ -412,6 +419,7 @@ export function calculatePortfolioSummary(
             bankMetalQuotes: bankOptions?.bankMetalQuotes,
             customAssets: bankOptions?.customAssets,
             assetPrices: bankOptions?.assetPrices,
+            hasMarketRates: bankOptions?.hasMarketRates,
           }
         );
         const slotMv = slot.quantity * slotPrice;
@@ -449,6 +457,7 @@ export function calculatePortfolioSummary(
             bankMetalQuotes: bankOptions?.bankMetalQuotes,
             customAssets: bankOptions?.customAssets,
             assetPrices: bankOptions?.assetPrices,
+            hasMarketRates: bankOptions?.hasMarketRates,
           }
         );
         currentMarketValue += scaledQty * bPrice;

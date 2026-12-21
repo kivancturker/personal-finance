@@ -222,6 +222,8 @@ export function InvestmentsPage({
     });
   }, [investments, selectedAccountFilter]);
 
+  const hasMarketRates = marketRates.length > 0;
+
   const activePortfolio = useMemo(() => {
     if (selectedAccountFilter === 'ALL') return portfolio;
     return calculatePortfolioSummary(filteredInvestments, latestRate, ziraatSpreadPct, {
@@ -229,6 +231,7 @@ export function InvestmentsPage({
       bankMetalQuotes,
       customAssets,
       assetPrices,
+      hasMarketRates,
     });
   }, [
     selectedAccountFilter,
@@ -240,6 +243,7 @@ export function InvestmentsPage({
     bankMetalQuotes,
     customAssets,
     assetPrices,
+    hasMarketRates,
   ]);
 
   const realPortfolio = useMemo(() => {
@@ -260,6 +264,7 @@ export function InvestmentsPage({
       bankMetalQuotes,
       customAssets,
       assetPrices,
+      hasMarketRates,
     });
     return Math.round(price * 100) / 100;
   };
@@ -1197,8 +1202,9 @@ export function InvestmentsPage({
                 </h2>
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Realized vs. Unrealized P&amp;L · Default spread -{ziraatSpreadPct}% over{' '}
-                {latestRate.rate_type.toUpperCase()} ({latestRate.date})
+                {hasMarketRates
+                  ? `Realized vs. Unrealized P&L · Default spread -${ziraatSpreadPct}% over ${latestRate.rate_type.toUpperCase()} (${latestRate.date})`
+                  : 'No daily Market Rates logged yet — using your trade prices until you add Bank Prices or Spot Rates'}
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5">

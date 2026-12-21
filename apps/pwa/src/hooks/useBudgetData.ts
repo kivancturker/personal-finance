@@ -160,10 +160,12 @@ export function useBudgetData(whatIfCanceledIds?: Set<string>) {
         bankMetalQuotes: config.bank_metal_quotes,
         customAssets: config.custom_investment_assets,
         assetPrices: config.asset_prices,
+        hasMarketRates: marketRates.length > 0,
       }),
     [
       investments,
       latestRate,
+      marketRates.length,
       config.ziraat_spread_pct,
       config.bank_spreads,
       config.bank_metal_quotes,
